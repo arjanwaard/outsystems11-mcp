@@ -27,7 +27,7 @@ Years of logic, entities, and integrations shouldn't sit frozen in the platform.
 
 | Capability | Status | What it covers |
 | --- | --- | --- |
-| **Read** | **Generally Available (GA)** | Every read tool — `getDataModel`, `getScreen`, `getServerAction`, `runQuery`, `getValidationMessages`, `listApps`, … |
+| **Read** | **Generally Available (GA)** | Every read tool — `getDataModel`, `getScreen`, `getServerAction`, `runQuery`, `getValidationMessages`, `listOpenModules`, `searchApps`, … |
 | **Write** | **Beta** | Mutating `applyModelApiCode` lambdas (new or changed entities, screens, actions, …), plus `omlMerge`, `omlReset`, `omlRefreshReferences` and `omlPublish`. |
 
 The write capabilities above are Beta Features. OutSystems provides Beta Features to collect customer feedback on non-final capabilities. A Beta Feature can change significantly, including through breaking changes, or OutSystems can discontinue it. For the terms that apply, refer to the [OutSystems Beta Features Agreement](https://www.outsystems.com/legal/beta-features-agreement).
@@ -59,11 +59,11 @@ This repo distributes the OutSystems 11 MCP skill — it teaches your agent how 
 ```
 outsystems11-mcp/
 ├─ servicestudio-mcp-oml/        # the skill: SKILL.md + reference/ + examples/ + docs/
+│  └─ reference/mcp-design-choices.md  # MCP host design choices & caveats worth knowing before you use the Service Studio MCP
 ├─ AGENTS.md                     # cross-tool agent instructions (the contract, condensed)
 ├─ CLAUDE.md                     # Claude Code's native instructions file
 ├─ ARCHITECTURE.md               # system boundary + the tenets governing skill content
 ├─ CONTRIBUTING.md               # how to change this repo
-├─ MCP-DESIGN-CHOICES.md         # MCP host design choices & caveats worth knowing before you use the Service Studio MCP
 ├─ .github/
 │  ├─ copilot-instructions.md    # Copilot always-on instructions
 │  ├─ chatmodes/                 # VS Code Copilot chat mode
@@ -92,14 +92,14 @@ The MCP server your agent connects to is **embedded in Service Studio** — the 
 The MCP server is embedded in Service Studio, but it does **not** start automatically — you start it per session, from the module you want to work on:
 
 1. Open the module in Service Studio.
-2. Go to **Edit > MCP Configuration...**.
+2. Go to **Edit > MCP Server**.
 3. Confirm the **MCP server port** (default `41820`) and click **Start MCP Server**.
 
-The dialog then shows the **MCP server URL** and the exact **Claude Code command** to register it, each with its own **Copy** button — you can copy the command straight from here instead of retyping it in step 3 below.
+The dialog then shows the **MCP server URL**, with a **Copy** button. Use that URL in the command in step 3 below. The default is `http://127.0.0.1:41820/mcp`; adjust the port if you changed it.
 
 ### 3. Register the MCP server
 
-Before you open Claude Code and add the skill, register the Service Studio MCP server so your agent knows where to reach it. In a terminal, run the command you copied in step 2 (or type it out):
+Before you open Claude Code and add the skill, register the Service Studio MCP server so your agent knows where to reach it. In a terminal, run this command, using the MCP server URL from step 2:
 
 ```
 claude mcp add --transport http servicestudio http://127.0.0.1:41820/mcp --scope user
@@ -111,7 +111,7 @@ This registers an HTTP MCP server named `servicestudio`, across every project an
 
 ### 4. Add the skill to Claude Code
 
-Clone this repository and run the installer for your platform. It copies `servicestudio-mcp-oml/` into your Claude Code skills directory (`%USERPROFILE%\.claude\skills\` on Windows, or` ~/.claude/skills/` on macOS/Linux), overwriting any existing copy. Re-run the same command any time to update to the latest version.
+Clone this repository and run the installer for your platform. It copies `servicestudio-mcp-oml/` into your Claude Code skills directory (`%USERPROFILE%\.claude\skills\` on Windows, or` ~/.claude/skills/` on macOS/Linux), overwriting any existing copy. Re-run the same command any time to update to the latest version. If your Service Studio is newer than your copy of the skill, your agent offers to update it for you: see [Service Studio and skill versions](#service-studio-and-skill-versions).
 
 ```
 git clone https://github.com/OutSystems/outsystems11-mcp.git
@@ -149,6 +149,20 @@ Start a new Claude Code session, with a Reactive module open in Service Studio, 
 If you get a summary back, you're ready.
 
 > **Good to know:** your coding agent reaches its model over the network. Everything else — the MCP server and your application model — runs locally in your environment.
+
+## Service Studio and skill versions
+
+Service Studio's MCP server has a **contract number**, which goes up whenever this skill has to change to keep up with it. When your agent connects, the server tells it its contract number and where to get this skill. If your copy of the skill is written for an older contract, the agent tells you and offers to install the latest; it installs it only if you agree. To do it yourself in Claude Code, re-run [step 4](#4-add-the-skill-to-claude-code). On any other agent, follow its setup guide in [Using other coding agents](#using-other-coding-agents) again, adapter files included: the install scripts only update Claude Code.
+
+| MCP contract | First Service Studio version |
+| --- | --- |
+| 1 | 11.55.91 |
+| 2 | 11.55.99 |
+| 3 | The next Service Studio release (version added once it ships) |
+
+Your Service Studio's MCP server names its contract when your agent connects. One that names none speaks contract 1.
+
+The latest skill is written for the newest contract, and still works with older Service Studio releases: it carries notes for each older contract.
 
 ## Using other coding agents
 

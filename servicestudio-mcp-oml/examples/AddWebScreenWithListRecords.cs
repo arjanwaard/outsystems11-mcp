@@ -1,5 +1,5 @@
 // Create a Traditional Web screen PostFeed that fetches Post records in a Preparation aggregate and lists them with a ListRecords widget
-// Context: TRADITIONAL WEB module (listApps style == "Traditional"). The module has a web flow named PlansFlow, a server entity named Post (with attributes Content, CreatedOn), and an existing screen named Dashboard.
+// Context: TRADITIONAL WEB module (listOpenModules moduleType == "Traditional"). The module has a web flow named PlansFlow, a server entity named Post (with attributes Content, CreatedOn), and an existing screen named Dashboard.
 //
 // NOTE — this is the Traditional Web creation example. Do NOT confuse it with examples/AddWebBlock.cs,
 // which despite its name builds a MOBILE block (eSpace.MobileFlows / CreateScreenAggregate / NRWidgets).
@@ -39,7 +39,11 @@ eSpace => {
     // 3) Widget tree. Widget types are FULLY QUALIFIED: ITextWidget exists in BOTH
     //    OutSystems.Model.UI.Web.Widgets and OutSystems.Model.UI.Mobile.Widgets (in scope by default),
     //    so a bare 'ITextWidget' is a CS0104 ambiguity. Do NOT add 'using OutSystems.Model.UI.Mobile.Widgets;'.
-    var container = screen.CreateWidget<OutSystems.Model.UI.Web.Widgets.IContainerWidget>();
+    //    A new screen already holds ONE Layout block instance. Build inside its MainContent placeholder:
+    //    widgets created on the screen root land beside the layout and TrueChange stays silent.
+    var layout = screen.Widgets.OfType<OutSystems.Model.UI.Web.Widgets.IWebBlockInstanceWidget>().Single();
+    var mainContent = layout.PlaceholdersContent.Single(p => p.Placeholder.Name == "MainContent");
+    var container = mainContent.CreateWidget<OutSystems.Model.UI.Web.Widgets.IContainerWidget>();
 
     var heading = container.CreateWidget<OutSystems.Model.UI.Web.Widgets.ITextWidget>();
     heading.Text = "Latest posts";   // ITextWidget.Text is a plain string, not an expression.

@@ -34,6 +34,25 @@ sql.Statement = "SELECT {Order}.* FROM {Order} WHERE {Order}.[Amount] >= @MinAmo
 sql.SetMaxRecords(100);                               // optional; an expression, not an int property
 ```
 
+- **SELECT columns bind to output attributes by position, not by name.** The number of columns
+  and their order must match the attributes of each output entity or structure exactly. With
+  several outputs, the columns fill them in `Outputs` order. Column aliases (`AS IsActive`) don't
+  change the mapping. Prefer `{Entity}.*`. When you select explicit columns into a structure,
+  create the structure's attributes in the exact SELECT order, or reorder them
+  (`MoveAfterSibling`, [`model-api-tips.md`](model-api-tips.md)).
+  **TrueChange does not flag a mismatch** (verified 2026-10-17: aliased columns in swapped order,
+  and a SELECT with an extra column, both passed with no message). The mismatch only fails at
+  runtime, and opaquely: a published REST method whose SQL swapped a Text and a Boolean column
+  returned `500 {"Errors":["Error executing query."]}`, with nothing pointing at column order
+  (verified 2026-10-17). Read the order back before you finish:
+  `throw new Exception("PROBE:" + string.Join(",", sql.Outputs.SelectMany(o => o.EntityOrStructure.Attributes.Select(a => a.Name + ":" + a.DataType))));`
+  → `Name:Text (…),IsActive:Boolean (…)`. Compare it with your SELECT list.
+- **The SQL node's list type is `<Structure> Record List`**, not `<Structure> List` (`sql.Type`).
+  Assigning `Q.List` to a `<Structure> List` output is fine: the platform inserts an implicit,
+  non-visible wrapping conversion, which read-back renders as `Q.List mapTo { }` or as a
+  conversion block with `UseImplicitConversion: True` (verified 2026-10-17). That's expected,
+  not an error. To assign without a conversion, type the output as the node's own type:
+  `output.DataType = sql.Type;`.
 - Output rows are addressed as `<Node>.List.Current.<Output>.<Attr>` (e.g. `GetBigOrders.List.Current.Order.Amount`).
 - `ISQLInputParameter.ExpandInline` exists for inline (unescaped) parameters — avoid it unless you
   sanitise with `EncodeSql(...)`; it is an SQL-injection vector.
@@ -54,7 +73,7 @@ loop.Target = end;              // exit path
 
 - Address the current row through the list: `<Source>.List.Current…`.
 - Optional: `SetStartIndex(...)`, `SetMaximumIterations(...)`.
-- In the layout pass, the body goes one column right on the For Each's row ([`model-api-tips.md`](model-api-tips.md) § "The validated BFS layout pass").
+- In the layout pass, the body goes one column right on the For Each's row ([`model-api-tips.md`](model-api-tips.md) § "The validated layout pass").
 
 ## Exception handlers
 
@@ -96,6 +115,20 @@ m.CreateOutputParameter("Order").DataType = order;
 - Service defaults (read back): `BaseURL = "/rest/<Api>"`, `Authentication = None`,
   `HttpSecurity = SSL`, `InternalAccess = No`, `ShowDocumentation = Yes`, `CrossSiteRequests = Allow`.
   **Set `Authentication` deliberately** — the default exposes the API unauthenticated.
+- **Don't use `CrossSiteRequests = Restrict` to lock down CORS.** It can be set and TrueChange is
+  silent, but it has no runtime effect (verified 2026-10-17: after merge and publish, a request
+  with a foreign `Origin` still got `Access-Control-Allow-Origin: *`, preflight included).
+  See SKILL.md § 8.
+- **Reading exposed APIs back.** `getIntegrations` lists exposed (`IRestService`) and consumed
+  (`IRestClient`) REST integrations alike (verified 2026-10-17). To count them by kind, use
+  `runQuery` with `query: "Root { Integrations { Name } }"` and
+  `executionOptions: { "includeTypeName": true }`. Each entry then carries
+  `type_: "RestService"` (exposed) or `"RestClient"` (consumed). `getActionNames` with
+  `objectType: "service"` lists *service actions*, not REST methods. The MCP sees only the
+  modules open in Service Studio (and their references), so a cross-module count needs each
+  module open. To change an existing API, look it up with
+  `eSpace.Integrations.OfType<ServiceStudio.Plugin.RESTService.IRestService>().First(s => s.Name == "X")`.
+  Calling `CreateIntegration` again makes a renamed copy.
 - Callbacks: `api.CreateOnRequestCallback()` / `CreateOnResponseCallback()`; with Basic/Custom
   authentication an `OnAuthentication` flow is available.
 - Take identifiers as Long Integer inputs and convert with `LongIntegerToIdentifier(...)`.
@@ -151,12 +184,57 @@ Example: [`../examples/AddTimer.cs`](../examples/AddTimer.cs).
 
 ## Locales and translations
 
-- `eSpace.GetOrCreateLocale(OutSystems.Model.Enumerations.Culture.PT_PT)` creates a locale (verified).
-- `eSpace.ApplyToTextResources((obj, name, type, defaultValue) => …)` walks every translatable text
-  resource (178 on a near-empty Reactive module, starting with the built-in validation messages) —
-  read-only.
-- **There is no typed API to write a translated value**, and `LoadTextResources(path)` needs file
-  access, which the sandbox forbids. Translation work stays in Service Studio.
+Translations **can** be written per element with `CreateOrUpdateTranslation(culture, id, value)`.
+The generated [`../docs/`](../docs/) list it only on the Traditional `IWebScreen` / `IScreenAction`, but
+it compiles and works on a Reactive **`IMobileScreen`** and on a Reactive **`ITextWidget`**
+(`OutSystems.Model.UI.Mobile.Widgets`). Verified live on 2026-11-16 against a Reactive module. The
+translations survived the save, a reload of the working copy, and two `omlMerge`s into the live
+module. Example: [`../examples/AddScreenTranslations.cs`](../examples/AddScreenTranslations.cs).
+
+**Writing**
+
+- Create the locale first: `eSpace.GetOrCreateLocale(OutSystems.Model.Enumerations.Culture.PT_PT)`.
+  It is idempotent.
+- The `id` is the text-resource name. `eSpace.ApplyToTextResources((owner, id, type, defaultValue) => …)`
+  walks every translatable text resource with its owning element, so use it to find ids. It is
+  read-only, and listed 178 resources on a near-empty Reactive module, starting with the built-in
+  validation messages.
+  - A Text widget's id is `"Value"`.
+  - A screen title's id embeds a hash of the source text (`TitleExpression.1862713157.1`), so look
+    it up instead of hard-coding it. One call on that id creates **two** `ITranslation` objects
+    under the screen, because the title is also a `Title` resource. That is expected.
+  - Style-class literals (`ValueExpression.<hash>.1`, `Style.<hash>.1`) are text resources too.
+    Don't translate them.
+- A Reactive screen does **not** implement the Traditional `IWebScreen`. The cast throws
+  `Unable to cast object of type 'WebScreen'`, so call the method on `IMobileScreen` directly.
+- `LoadTextResources(path)` / `SaveTextResources(folder)` need file access, which the sandbox
+  forbids. Use per-element `CreateOrUpdateTranslation` instead.
+
+**Reading**
+
+- **No read tool shows translations.** `getScreen` emits no translation calls, and `getLocales` lists
+  only the locale names. To see them, use a throw-probe (§ 1.1 of SKILL.md):
+  `eSpace.GetAllDescendantsOfType<OutSystems.Model.ITranslation>()` gives `Culture` and `Value`.
+  Each one's `Parent` is a text resource whose `Parent` is the owning screen or widget.
+
+**Removing**
+
+- `ITranslation` is not an `IObject`, so it has no `Delete`. Casting to `IObject` throws.
+- Deleting the locale (`locale.Delete()`) removes all its translations.
+
+**Preserving existing translations when editing a screen** (verified 2026-11-16, 5 translations on one screen)
+
+- **Kept:** changing an unrelated property, adding a widget, re-setting the title to the same
+  text, moving a translated widget, and the `omlMerge` of all of these into the live module.
+- **Kept but stale:** changing a translated Text widget's `Text`. The old translation stays
+  attached to the new source text.
+- **Lost, silently:** deleting a translated widget and recreating it. TrueChange gives no
+  warning. Because `getScreen` doesn't show translations, rebuilding UI from its read-back drops
+  every translation on the rebuilt widgets. Edit and move widgets in place. If you must recreate
+  one, read its translations first with the probe above and write them back with
+  `CreateOrUpdateTranslation`.
+- Not yet verified: changing a screen title's text, whose id embeds a hash of that text, and
+  translations on Traditional modules.
 
 ## BPT processes (O11)
 
@@ -258,8 +336,12 @@ check, and it covers far more than a headless tool gets. Observed 2026-09-30:
 | Silently renamed element (`GetOrder2`, truncated attribute) | **not flagged** — read `.Name` back | — |
 | Parameter named like an entity | not flagged | — |
 | Site property without default | not flagged | — |
-| Nodes stacked on one coordinate | not flagged — run the layout pass | — |
+| Nodes stacked on one coordinate | not flagged — the save's auto-arrange at most unstacks them into one column; run the layout pass | — |
 | Exposed REST API left with `Authentication = None` | not flagged | — |
+| SQL columns in a different order / count than the output attributes (verified 2026-10-17) | **not flagged** — fails at runtime | — |
+| Duplicate created by `CreateServerAction` on a taken name (verified 2026-10-17) | not flagged as a duplicate (only `InvalidFlow_NoStart` / unused) | — |
+| `CrossSiteRequests = Restrict` on an exposed REST API (verified 2026-10-17) | not flagged | — |
+| Widgets created at a Traditional screen's root, beside the Layout block (verified 2026-10-17) | not flagged | — |
 
 Treat the **warnings** above as defects too: a cross join silently multiplies rows, and an agent that only
 filters on `Error` will miss it.
@@ -272,8 +354,8 @@ filters on `Error` will miss it.
   `Part → PartInventory → ReorderAlert` plus a direct `Part → ReorderAlert`.
   TrueChange shows 0 errors. Fix: set one of the paths to `Ignore`.
 - **`Record List To Excel` output** can't be referenced (SKILL.md § 8). Export CSV instead.
-- **`Theme.IconLibrary`** is accepted by the sidecar, but older Service Studio builds
-  reject the merge (SKILL.md § 3.1). Don't set it. Theme stylesheet edits merge and
+- **`Theme.IconLibrary`** is accepted by the sidecar, but contract 1 builds
+  can reject the merge (SKILL.md § 3.1, [`contracts.md`](contracts.md)). Don't set it. Theme stylesheet edits merge and
   publish fine without it; the sidecar's `InvalidIconLibrary` error can be ignored.
 - **Expression-type traps that TrueChange does flag, but are easy to hit:**
   - Comparing `Date` with `DateTime`: wrap with `DateTimeToDate(...)`.

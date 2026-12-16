@@ -17,37 +17,63 @@ module.
 > them all up front — open the one that fits the task. Where this file and
 > `SKILL.md` disagree, `SKILL.md` wins.
 
-## 0. Session token and argument envelope
+## 0. Contract check, session token and argument envelope
+
+**Check the MCP contract first.** This skill is **written for MCP contract 3**. The first line
+of the server's instructions says `Service Studio <version>, MCP contract <N>.` If N is higher,
+the second line says where to get the latest skill: tell the user, offer to install it, and install
+it only if they agree. If N is lower or the line is missing (contract 1), follow
+`servicestudio-mcp-oml/reference/contracts.md`. On any contract, where a tool's live description
+differs from this skill, follow the description. If you can't see the instructions, `createSessionToken`'s description says the same; neither saying anything means
+contract 1.
 
 1. **Call `createSessionToken` exactly once, at session start**
    (`{ "clientName": "…" }`). The user approves a dialog in Service Studio; the
    result text is the token. Reuse it across reconnects — never request a second.
 2. **Pass `sessionToken: "<token>"` as a top-level argument on every other call**
    (`omlPublish` and `omlRefreshReferences` take none).
-3. **Every tool except `listApps` wraps its arguments in `input`:**
-   `{ "input": { … }, "sessionToken": "<token>" }`. `listApps` is just
-   `{ "sessionToken": "<token>" }`. There is no flat shape.
+3. **Every tool except `listOpenModules` wraps its arguments in `input`:**
+   `{ "input": { … }, "sessionToken": "<token>" }`. `listOpenModules` (`listApps` on
+   early contract 1 builds) is just `{ "sessionToken": "<token>" }`. There is no flat shape.
+4. **Pass an open module's `tabId` from `listOpenModules` as `eSpaceName`.** A key or
+   name open in several tabs fails with `MODULE_AMBIGUOUS`; retry with the `tabId` the
+   user means. A module that isn't open: `searchApps`, then `openModule` with its key,
+   only when the user names it (ask when several match). On `ENVIRONMENT_REQUIRED`, ask
+   the user which environment and pass it as `environment` to both. Close what you opened with
+   `closeModule`, never a module the user opened; before closing a merged module, tell
+   the user Studio will ask them to save. Early contract 1 builds (`listApps`) have none of these
+   tools: ask the user to open the module. Details:
+   `servicestudio-mcp-oml/reference/module-discovery.md` and `servicestudio-mcp-oml/reference/contracts.md`.
+5. **Summarise a module with one probe**
+   (`servicestudio-mcp-oml/examples/ProbeModuleInventory.cs`), not one getter per element.
+   The probe throws before saving, so use it even when asked not to change anything. It still
+   needs an edit session: start one, probe, end it, and give the Beta notice for those calls.
+   Don't probe inside a session you didn't start (SKILL.md § 2).
+6. **Keep the developer's layout when you edit an existing flow.** Shift the nodes below
+   the insertion point and place the new node in the gap. Use the full layout pass only
+   on flows you created.
 
-> **Beta Feature.** The write tools (mutating `applyModelApiCode` lambdas, `omlMerge`,
-> `omlReset`, `omlRefreshReferences`, `omlPublish`) are a Beta Feature. The first time you use
+> **Beta Feature.** The write tools (mutating `applyModelApiCode` lambdas, `startOmlEditSession`,
+> `endOmlEditSession`, `omlMerge`, `omlReset`, `omlRefreshReferences`, `omlPublish`) are a Beta Feature. The first time you use
 > one in a conversation, tell the user and share https://www.outsystems.com/legal/beta-features-agreement. Read tools are Generally Available.
 
 ## 1. The full-lambda contract — read this first
 
 The `code` argument to `applyModelApiCode` is a **full `Action<IESpace>`
-lambda** — `eSpace => { … }` — **without** any `eSpace.Save(...)` call. The
-host strips your trailing `}`, appends its own `eSpace.Save("<host-path>")`, and
-re-closes the lambda. Four rules follow:
+lambda** — `eSpace => { … }` — **without** any `eSpace.Save(...)` call. Service
+Studio saves the result itself (earlier releases appended the save to your
+lambda). Four rules, each needed by at least one release:
 
-1. **Pass a complete `eSpace => { ... }` lambda.** A body-only snippet leaves a
-   dangling `}` and fails to compile.
-2. **The parameter must be literally `eSpace`** — the injected save is hardcoded
-   to that name. `m`/`app`/`model` → `CS0103`.
+1. **Pass a complete `eSpace => { ... }` lambda.** A body-only snippet is
+   rejected.
+2. **The parameter must be literally `eSpace`** — earlier releases appended
+   `eSpace.Save(...)` inside your lambda, so `m`/`app`/`model` → `CS0103`.
 3. **`code` must end with `}` and nothing after** — no trailing newline, space,
-   or `;`. The host removes the last character assuming it's the closing brace.
+   or `;`. The first release removed the last character assuming it was the
+   closing brace.
 4. **Never call `eSpace.Save(...)` yourself.** The host owns the output path.
 
-Full wrap mechanics + the silent-no-op trap:
+What the host does with `code`, plus the silent-no-op trap:
 `servicestudio-mcp-oml/reference/lambda-contract.md`.
 
 **Sandbox.** `code` may only reference the Model API: `Console`, anything
@@ -69,33 +95,51 @@ mutating, and pattern-match against its output — it's the same Model API
 dialect you must emit. Key reads: `getDataModel`, `getStructures`,
 `getActionNames` + `getServerAction`/`getClientAction`/`getServiceAction`,
 `getScreenNames` + `getScreen`, `getRoleNames` + `getRole`,
-`runQuery`, `getValidationMessages`, `listApps`.
+`runQuery`, `getValidationMessages`, `listOpenModules`.
 
 - Code-returning reads (`getDataModel`, `getStructures`, `get<Element>`…)
   take `input: { eSpaceName, includeJson: "Never" }` — `includeJson` is
   required; always pass `"Never"`. By-name reads add `objectName`.
+  `getObjectByCompoundKey` takes `objectCompoundKey` instead, and it, `getReferrers`
+  and `getDataExposure` take no `includeJson`.
+- `getReferrers` and `getDataExposure` read the live module, not the edit
+  session's working copy, so they miss unmerged applies: run them before
+  editing or after `omlMerge`. An empty `getReferrers` covers only this
+  module, so a Public element can still be used by other modules.
+- **Read-back is creation code — never replay it to edit.** It creates a silently
+  renamed duplicate (`X2`, outside its folder). Look the element up
+  (`eSpace.ServerActions.Named("X")`, which finds actions in folders) and mutate it
+  in place.
+- **Outside an edit session, read one module one call at a time** (`getReferrers`
+  and `getDataExposure` excepted). Parallel reads can
+  fail with `OML not found: …-in.oml`; run the failed read again on its own.
 - Full catalogue + input shapes: `servicestudio-mcp-oml/reference/verb-reference.md`.
 
 ## 3. Invocation & response
 
+**Writes need an edit session.** Call `startOmlEditSession` (`input: { eSpaceName }`)
+before the first `applyModelApiCode` on a module; without it the apply fails with
+`No OML edit session is started`. Lifecycle: `servicestudio-mcp-oml/SKILL.md` § 2.1.
+
 Call `applyModelApiCode` with
 `{ "input": { eSpaceName, code, imports }, "sessionToken": "<token>" }` (all
 three `input` fields required). Response fields:
-`exceptionMessage`, `stdoutOutput`, `stderrOutput`, `validationMessages`,
+`exceptionMessage`, `exceptionStackTrace` (only when the code threw; earlier
+releases never send it), `stdoutOutput`, `stderrOutput`, `validationMessages`,
 `mutatedOmlPath`. Interpret them:
 
 | Outcome | Channel | `exceptionMessage` | `validationMessages` | `mutatedOmlPath` |
 |---|---|---|---|---|
 | Clean run | result | empty | `[]` / warnings only | path (success signal) |
-| Runtime exception failure | result | populated | — | `""` |
+| Runtime exception failure | result | populated, plus `exceptionStackTrace`; a throw with an empty message leaves only the trace | — | `""` |
 | Compile error / sandbox rejection | **MCP tool error — no result** (`Script compilation failed` + `compilationErrors:`) | — | — | — |
 | Throw-probe (`PROBE:…`) | result | your probe text | in-memory model's messages | `""` (nothing saved) |
 | **Silent no-op** (never touched `eSpace`) | result | empty | `[]` | path — but unchanged OML |
 | **Saved but invalid** (TrueChange error) | result | empty | has a `type: "Error"` entry | path — but invalid |
-| **Runner process-crash** (unsupported API member kills the sidecar) | result | **empty** | `[]` | `""` |
+| **Runner process-crash** (unsupported API member kills the sidecar) | result | **empty**, and no `exceptionStackTrace` | `[]` | `""` |
 
 Three deceptive outcomes to defend against every time:
-- **Silent no-op:** a clean response only proves the injected `Save` ran. Verify
+- **Silent no-op:** a clean response only proves the save ran. Verify
   with a follow-up `get*` — if your change isn't there, the body never touched
   `eSpace`. Read back `.Name` too: taken or reserved names are silently renamed
   (`DoThing` → `DoThing2`; `GetOrder` → `GetOrder2` once entity `Order` exists).
@@ -104,8 +148,9 @@ Three deceptive outcomes to defend against every time:
   — compare case-insensitively. It's a structured array — branch on `type`,
   don't substring-match the text.
 - **Runner process-crash:** empty on *every* channel. Unlike a runtime failure
-  (`exceptionMessage`) or a compile failure (an MCP tool error), it does
-  **not** populate either. Don't re-read your code: **bisect**.
+  (`exceptionMessage`, and `exceptionStackTrace` on current releases) or a
+  compile failure (an MCP tool error), it does **not** populate either; a trace
+  with an empty message is a throw, not a crash. Don't re-read your code: **bisect**.
   Probe first with `eSpace => { throw new Exception("PROBE:ok"); }`; `PROBE:ok`
   in `exceptionMessage` proves the session is healthy and the fault is a
   specific member in your lambda. Then re-issue with **one risky member per call**. Known crash members
@@ -123,14 +168,20 @@ a non-empty `mutatedOmlPath`, call `omlMerge` with that path:
 `{ "input": { "eSpaceName": "<module>", "mutatedOmlPath": "<path>" }, "sessionToken": "<token>" }`.
 It opens Service Studio's interactive Compare-and-Merge window so the user
 reviews and accepts the diff. Skip only when the task was read-only, every call
-returned `mutatedOmlPath: ""`, or the user asked to discard the chain
-(`omlReset`, `input: { eSpaceName }`).
+returned `mutatedOmlPath: ""`, or the user asked to discard the changes.
 
-- **`merged: false` ("The merge failed. See the log for details.")**: the reason is only in a Service Studio dialog. Ask the user what it says, `omlReset`, re-apply without the cause, and merge the new path. Never set `Theme.IconLibrary`: older Service Studio builds reject the whole merge. Editing the theme stylesheet is fine, and the sidecar's `InvalidIconLibrary` error it causes is expected; merge anyway (SKILL.md § 3.1).
+A merge doesn't end the edit session: you can keep applying and merge again. If the
+user says they left some changes out of a merge, end the session and start a new one
+first, or your next merge proposes them again. Once the
+last merge returned `merged: true`, or to discard the changes, call `endOmlEditSession`
+(`input: { eSpaceName }`).
+
+- **`merged: false` ("The merge failed. See the log for details.")**: the reason is only in a Service Studio dialog. Ask the user what it says, `endOmlEditSession` and `startOmlEditSession` again, re-apply without the cause, and merge the new path. Never set `Theme.IconLibrary`: contract 1 builds can reject the whole merge (`servicestudio-mcp-oml/reference/contracts.md`). Editing the theme stylesheet is fine, and the sidecar's `InvalidIconLibrary` error it causes is expected; merge anyway (SKILL.md § 3.1).
+- **Secret site properties**: reads leave out their default value, and `omlMerge` never merges one you set: it still returns `merged: true`, and `message` names the property. Tell the user its value is set in Service Center; never turn Is secret off to set it. If you mark a site property as Secret, the merge removes its default and `message` says so; tell the user. If `omlPublish`'s `reason` says a secret site property still has a Default Value, tell the user to remove it in Service Studio; don't change Is secret yourself (SKILL.md § 3.1).
 - **`omlRefreshReferences`** (`input: { eSpaceName }`, plus the token) refreshes all
-  references like Manage Dependencies → Refresh All, but **drops the session
-  pointer** — an unmerged chain vanishes from reads. Refresh before starting a
-  chain, or merge first.
+  references like Manage Dependencies → Refresh All. **Call it outside an edit
+  session**: inside one it ends a session with unmerged edits, or leaves the working
+  copy without the refreshed references.
 - **`omlPublish`** (`input: { eSpaceName }`, plus the token) does a 1-Click Publish.
   Call it **only when the user explicitly asks to publish**; it returns status
   `blocked` until the user grants the write permission in the MCP Server dialog.
@@ -156,7 +207,7 @@ Write plugin types fully qualified in code instead
 
 ## 6. Module styles
 
-`listApps` rows are `{ key, name, kind, version, isOpen, isReference, moduleType }`;
+`listOpenModules` rows are `{ key, tabId, isSelected, name, kind, version, description, isOpen, moduleType }`;
 `moduleType` is e.g. `Reactive`, `Mobile`, `Traditional`. `applyModelApiCode` is style-agnostic, but a
 few **read** verbs are Mobile-bound — for Traditional modules use the
 `*Traditional` variants (`getScreenTraditional`, `getWebBlockTraditional`, …).
@@ -170,11 +221,12 @@ recipes: `servicestudio-mcp-oml/reference/traditional-patterns.md` and
 
 | Topic | File |
 |---|---|
-| Lambda contract, wrap mechanics, CS0103 / silent no-op | `servicestudio-mcp-oml/reference/lambda-contract.md` |
+| Lambda contract, what the host does with `code`, CS0103 / silent no-op | `servicestudio-mcp-oml/reference/lambda-contract.md` |
 | Naming gotchas (eSpace vs Module, IMobile* vs UI, Signature types) | `servicestudio-mcp-oml/reference/model-api-tips.md` |
 | Namespace catalogue | `servicestudio-mcp-oml/reference/model-api-summary.md` |
 | MCP tool surface | `servicestudio-mcp-oml/reference/verb-reference.md` |
 | Session pointer, omlReset, omlMerge, mutatedOmlPath | `servicestudio-mcp-oml/reference/mcp-session-pointer.md` |
+| Choosing `eSpaceName`, `searchApps`, `openModule` / `closeModule` | `servicestudio-mcp-oml/reference/module-discovery.md` |
 | Lambda sketches per element type (incl. grouped-aggregate reference-by-alias trap) | `servicestudio-mcp-oml/reference/patterns-by-element.md` |
 | Module-style detection payload, full `*Traditional` verb table, Reactive-vs-Traditional interface mapping | `servicestudio-mcp-oml/reference/module-style-support.md` |
 | **Reactive Web** UI creation (screen scaffold, block/placeholder instancing, KPI tiles, data-bound styles, charts) | `servicestudio-mcp-oml/reference/reactive-ui-creation.md` |
@@ -196,7 +248,8 @@ recipes: `servicestudio-mcp-oml/reference/traditional-patterns.md` and
 - Skipping the read before the write.
 - Looking up System/referenced entities in `eSpace.Entities` (local-only) —
   resolve via `eSpace.References.Named("(System)")`.
-- Forgetting `includeJson: "Never"` on code-returning reads.
+- Forgetting `includeJson: "Never"` on code-returning reads (but not on
+  `getObjectByCompoundKey`, which takes none).
 - Treating a clean response as proof of mutation (verify with a `get*`).
 - Ignoring `validationMessages` entries whose `type` is `"Error"`.
 - Skipping `createSessionToken`, requesting a second token, or sending flat
@@ -204,12 +257,20 @@ recipes: `servicestudio-mcp-oml/reference/traditional-patterns.md` and
 - Using `Console`, `System.…`, or reflection in `code`, or non-`OutSystems.Model`
   namespaces in `imports` — use the throw-probe and fully-qualified names.
 - Assuming the name you set stuck — read back `.Name`.
+- Replaying `get*` read-back to edit (it duplicates the element), or silently
+  substituting a different widget when the requested one fails to create.
+- Firing several calls at once at the same module, or re-calling `omlMerge`
+  after it timed out on your side.
 - Looking for a compile error in the result — it arrives as an MCP tool
   error carrying the diagnostics instead.
 - Reading an all-empty response as a compile error — it's a **runner crash**;
   bisect one risky member per call instead of rewriting the lambda.
 - Forgetting the closing `omlMerge` (or omitting `eSpaceName` from its `input`).
+- Calling `applyModelApiCode` before `startOmlEditSession`, or finishing without
+  `endOmlEditSession`.
 - Calling `omlPublish` when the user didn't ask to publish.
+- Guessing between tabs after `MODULE_AMBIGUOUS`, opening a module the user didn't name,
+  or closing one the user opened.
 
 ## Security
 

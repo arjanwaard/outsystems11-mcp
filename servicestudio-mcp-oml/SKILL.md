@@ -6,15 +6,18 @@ description: >-
   the open `.oml` module via the `applyModelApiCode` MCP tool. Covers the
   full-lambda contract, the Model API surface (entities, attributes, screens,
   server / client actions, structures, roles), the sandbox,
-  the per-module session pointer that auto-chains edits, the camelCase tool
+  the edit session that chains edits, the camelCase tool
   catalogue (`getDataModel`, `getScreen`, `runQuery`, `getValidationMessages`,
-  `listApps`, …), the session token + `input` envelope, and the host-only
+  `listOpenModules`, `openModule`, …), the session token + `input` envelope, and the host-only
   `omlReset` / `omlMerge` / `omlRefreshReferences` / `omlPublish`
   tools. Use when calling `applyModelApiCode`, working with the Service Studio
   MCP oml tools, editing an open module via Service Studio MCP, editing or
   modifying `.oml`, writing Model API code, or asking to add an entity /
-  attribute via the Model API. Not for runtime OutSystems platform debugging —
-  strictly design-time OML mutation through the Model API.
+  attribute via the Model API. Also use for read-only questions about an O11
+  module through Service Studio MCP, including who created or last changed a
+  screen, block, action or entity and when ("changed by", "modified by",
+  "last edited", "who touched"). Not for runtime OutSystems platform debugging:
+  design-time only. This skill is written for MCP contract 3.
 ---
 
 # OutSystems Model API for `applyModelApiCode`
@@ -26,25 +29,30 @@ integration walkthroughs. **Read this file fully** — the invocation contract
 differs from ODC's published examples in one important way (see § 1).
 
 > **Naming note.** This MCP server's tools use **camelCase, no `oml_` prefix**
-> (`applyModelApiCode`, `getDataModel`, `omlMerge`, `listApps`, …). Earlier
+> (`applyModelApiCode`, `getDataModel`, `omlMerge`, `listOpenModules`, …). Earlier
 > versions of this skill used `oml_`-prefixed snake_case names like
 > `oml_apply_model_api_code` — those **no longer exist**; every tool name here
 > is the exact camelCase name the host advertises.
 
 > **Beta Feature (write tools).** The write capabilities this skill teaches — mutating
-> `applyModelApiCode` lambdas, `omlMerge`, `omlReset`, `omlRefreshReferences` and
-> `omlPublish` — are a Beta Feature: a non-final OutSystems capability provided to collect
+> `applyModelApiCode` lambdas, `startOmlEditSession`, `endOmlEditSession`, `omlMerge`,
+> `omlReset`, `omlRefreshReferences` and `omlPublish` — are a Beta Feature: a non-final OutSystems capability provided to collect
 > customer feedback. They can change significantly, including through breaking changes, or be
 > discontinued. **The first time you use a write tool in a conversation, tell the user it's a
 > Beta Feature and share https://www.outsystems.com/legal/beta-features-agreement.** The read tools are Generally Available and need no notice.
+> A throw-probe (`applyModelApiCode` that ends in `throw new Exception("PROBE:…")`, § 1.1) saves
+> nothing, so it's allowed when the user asks you not to change anything. It still needs an edit
+> session (§ 2), and the session tools are write tools, so give the notice.
 
 ## Contents
 
 - [When to Use](#when-to-use)
-- [§ 0 — Session token and argument envelope](#0-session-token-and-argument-envelope)
+- [§ 0 — Contract check, session token and argument envelope](#0-contract-check-session-token-and-argument-envelope)
+- [§ 0.1 — Choosing the module: `eSpaceName`, opening and closing](#01-choosing-the-module-espacename-opening-and-closing)
 - [§ 1 — The full-lambda contract](#1-the-full-lambda-contract--read-this-first)
 - [§ 1.1 — The code sandbox](#11-the-code-sandbox)
 - [§ 2 — Reading before writing](#2-reading-before-writing)
+- [§ 2.1 — The edit session: start it before the first write](#21-the-edit-session-start-it-before-the-first-write)
 - [§ 3 — The `applyModelApiCode` invocation shape](#3-the-applymodelapicode-invocation-shape)
 - [§ 3.1 — Finalising — auto-merge after the last mutation](#31-finalising--auto-merge-after-the-last-mutation)
 - [§ 3.2 — Refreshing references and publishing](#32-refreshing-references-and-publishing)
@@ -62,12 +70,17 @@ differs from ODC's published examples in one important way (see § 1).
 **Use this skill when:**
 
 - Calling `applyModelApiCode` to mutate the open `.oml` module.
-- Calling any of the `get*` read tools, `runQuery`, `listApps`,
-  `getValidationMessages`, or the host-only `omlReset` / `omlMerge` tools.
+- Calling any of the `get*` read tools, `runQuery`, `listOpenModules`,
+  `getValidationMessages`, or the host-only `startOmlEditSession` /
+  `endOmlEditSession` / `omlReset` / `omlMerge` tools.
+- Finding, opening or closing a module through Service Studio MCP
+  (`searchApps`, `openModule`, `closeModule`).
+- Answering who created or last changed an element, and when (§ 2, "Who changed
+  it").
 - Writing C# Model API code — entities, attributes, screens, server / client
   actions, structures, roles, integrations — that targets `IESpace`.
-- Reasoning about the per-module session pointer, the silent-no-op trap, or
-  how the host wraps your lambda.
+- Reasoning about the per-module edit session and session pointer, the
+  silent-no-op trap, or how the host wraps your lambda.
 
 **Do NOT use for:**
 
@@ -78,44 +91,88 @@ differs from ODC's published examples in one important way (see § 1).
 - ODC-side OML editing — those tools wrap differently and surface a
   different verb catalogue.
 
-## 0. Session token and argument envelope
+## 0. Contract check, session token and argument envelope
+
+**This skill is written for MCP contract 3.** The first line of the server's instructions names the
+server's contract: `Service Studio <version>, MCP contract <N>.` Compare it with 3:
+
+- **3:** carry on.
+- **Higher than 3:** the server is newer than this skill. The second line of its instructions says
+  where to get the latest skill: tell the user, offer to install it, and install it only if they
+  agree. The new skill only loads in a new session.
+- **Lower than 3, or no contract line** (contract 1): follow that contract's notes in
+  [`reference/contracts.md`](reference/contracts.md).
+
+On any contract, where a tool's live description differs from this skill, follow the description.
+
+If your client doesn't show you the server's instructions, `createSessionToken`'s description says
+the same (`This server speaks MCP contract <N>.`, then the skill pointer). Neither saying anything
+means contract 1.
 
 1. **Call `createSessionToken` once, first**, passing `clientName` (your agent's
    name — shown to the user in Service Studio's approval dialog). The result is a
-   token string. Keep it for the whole agent session and **reuse it after a
+   token string. The call waits until the user answers that dialog, and you get no
+   signal that it is showing: **before calling it, tell the user to approve the
+   request in Service Studio**, and if it hasn't returned after a few seconds, remind
+   them that the dialog may be behind other windows. Keep it for the whole agent session and **reuse it after a
    reconnect** — never request a second one for the same session.
 2. **Pass `sessionToken` as a top-level argument on every other call** —
    including `omlPublish`, `omlRefreshReferences` and `getRoleExceptions`:
-   their schemas don't declare it, but send it anyway: `getRoleExceptions` rejects a call without it ("This tool requires a valid session token", verified 2026-10-01).
-3. **Every tool except `listApps` takes its arguments wrapped in `input`:**
+   their schemas don't declare it, but send it anyway: each rejects a call without it ("This tool requires a valid session token"; `getRoleExceptions` verified 2026-10-01, `omlPublish` 2026-10-17). If your client refuses to send a parameter missing from the schema, ask the user to publish or refresh from Service Studio.
+3. **Every tool except `listOpenModules` takes its arguments wrapped in `input`:**
 
 ```jsonc
 // applyModelApiCode
 { "input": { "eSpaceName": "MyModule", "code": "eSpace => { … }", "imports": [] }, "sessionToken": "<token>" }
-// listApps — the only tool with no input object
+// listOpenModules (listApps on early contract 1 builds): the only tool with no input object
 { "sessionToken": "<token>" }
 ```
 
 Full per-tool shapes: [`reference/verb-reference.md`](reference/verb-reference.md).
 
+## 0.1 Choosing the module: `eSpaceName`, opening and closing
+
+Use the tool names the server advertises. **Early contract 1 builds** list the open
+modules with `listApps` (rows under `apps`) instead of `listOpenModules`, and have no
+`searchApps`, `openModule` or `closeModule`. There, address a module by its row's
+`tabId` when rows carry one, otherwise by `name`, and ask the user to open any module
+that isn't open. Later contract 1 builds have some of these tools: see
+[`reference/contracts.md`](reference/contracts.md).
+
+1. **Call `listOpenModules`** and pass an open row's **`tabId`** as `eSpaceName`. Its
+   `key` (stable across reopens) or `name` also work. A key or name open in several tabs
+   fails with `MODULE_AMBIGUOUS`, whose message lists each candidate's `tabId`. Retry
+   with one of them; don't guess. `isSelected` marks the tab in front of each Studio
+   window, which is "this module". When several rows have it, ask the user which one.
+2. **Not open?** `searchApps` (`input: { search, application, moduleType, environment }`,
+   all optional) searches the environment Service Studio is logged in to, grouped by
+   application. It returns at most 50 modules: narrow the search rather than paging.
+   Its `isOpen` / `tabIds` show modules already open. When Studio's windows are logged in
+   to several environments, it fails with `ENVIRONMENT_REQUIRED`: ask the user which one
+   and pass it as `environment`.
+3. **Open a module only when the user's request names it.** Pass its `key` from
+   `searchApps` to `openModule` as `moduleKey`, and the same `environment` if you passed
+   one to `searchApps`. If several modules match or none, ask the user and open nothing.
+   On `status: "opening"`, call again with the same `moduleKey` and `environment`.
+   On `opened` or `alreadyOpen`, use the returned `module.tabId`. Tell the user which
+   module you opened.
+4. **Close what you opened** with `closeModule` (`eSpaceName` = its `tabId`) when you are
+   done, and before opening more in a long task, because a window holds 12 tabs. It refuses
+   a module the user opened. After a merge, tell the user first that Studio will ask them
+   to save. On `status: "closing"`, call again.
+
+Statuses, refusals, waits and errors: [`reference/module-discovery.md`](reference/module-discovery.md).
+
 ## 1. The full-lambda contract — read this first
 
 The `code` argument you pass to `applyModelApiCode` is a **full
-`Action<IESpace>` lambda** — `eSpace => { … }` — but **without** the
-`eSpace.Save(...)` call. The host rewrites your lambda before forwarding it to
-the bundled sidecar's `applyModelApiCode` verb: it strips the trailing `}`
-from your `code`, appends `eSpace.Save("<host-allocated-path>")`, and
-re-closes the lambda. Specifically:
+`Action<IESpace>` lambda** — `eSpace => { … }` — **without** an
+`eSpace.Save(...)` call. Service Studio saves the result itself after your
+lambda returns, to a path it allocates (earlier releases appended the save to
+your lambda instead). You can't tell which kind of release you are talking to,
+so follow the rules below on every one.
 
-```csharp
-// what the host literally builds
-<your code, minus its final '}'>
-eSpace.Save("<host-allocated-out-path>");
-}
-```
-
-So when you call the tool, pass the complete lambda **ending in `}`**, with no
-save:
+Pass the complete lambda **ending in `}`**, with no save:
 
 ```jsonc
 // GOOD — full lambda, ends in '}', no Save call.
@@ -125,39 +182,37 @@ save:
 ```
 
 ```jsonc
-// BAD — calls eSpace.Save yourself. The host appends its own Save against a
-// host-controlled path; yours is redundant, and because the host strips your
-// final '}' the wrap can end up malformed.
+// BAD — calls eSpace.Save yourself. Service Studio saves to a path it controls
+// and reads only that file, so yours is redundant (and on earlier releases it
+// could malform the wrap).
 {
   "code": "eSpace => { eSpace.CreateServerEntity(\"Customer\", key); eSpace.Save(\"out.oml\"); }"
 }
 ```
 
 ```jsonc
-// BAD — body-only statements, no 'eSpace => { ... }' wrapper. The host strips
-// your last character and appends 'eSpace.Save(...);}', producing a dangling
-// '}' with no lambda head → the compiler rejects it. (This was the OLD contract;
-// it is now inverted.)
+// BAD — body-only statements, no 'eSpace => { ... }' wrapper. Rejected with an
+// INVALID_ARGUMENT error before anything compiles (the first release instead
+// appended the save and failed to compile). This was the OLD contract; it is
+// now inverted.
 {
   "code": "eSpace.CreateServerEntity(\"Customer\", key);"
 }
 ```
 
-Four rules follow directly from how the host rewrites your code:
+Four rules, each one needed by at least one release:
 
-1. **Pass a full `eSpace => { ... }` lambda.** The host no longer wraps a bare
-   body — it only injects the save and re-closes. A body-only snippet leaves a
-   dangling `}` and fails to compile.
-2. **Use the literal identifier `eSpace`** for the parameter. The injected
-   `eSpace.Save(...)` is hardcoded to that name — `m`, `app`, `model`, or
-   anything else fails with `CS0103: The name 'X' does not exist in the current context`.
-3. **Your `code` must end with `}` and nothing after it** — no trailing
-   newline, whitespace, or semicolon. The host removes the **last character**
-   assuming it is the closing brace; a stray character there corrupts the wrap.
-4. **Do NOT call `eSpace.Save(...)`.** The host appends one against a path it
-   controls. The agent never names the output path.
+1. **Pass a full `eSpace => { ... }` lambda.** A bare body is rejected.
+2. **Name the parameter `eSpace`.** Earlier releases appended `eSpace.Save(...)`
+   inside your lambda, so `m`, `app`, `model` or any other name failed with
+   `CS0103: The name 'eSpace' does not exist in the current context`.
+3. **End `code` with the closing `}` and nothing after it** — no trailing
+   newline, whitespace or semicolon. The first release removed the **last
+   character** assuming it was the brace, so anything after it corrupted the wrap.
+4. **Do NOT call `eSpace.Save(...)`.** Service Studio owns the output path; the
+   agent never names it.
 
-Full discussion of the wrap mechanics + the silent-no-op trap:
+Full discussion, including the silent-no-op trap:
 [`reference/lambda-contract.md`](reference/lambda-contract.md).
 
 ## 1.1 The code sandbox
@@ -167,7 +222,7 @@ outside the OutSystems Model API with a tool error:
 
 - **`code`** must not mention `Console`, any `System.…`-qualified name
   (`System.Text.StringBuilder`, `System.Enum.GetNames`, …), or reflection
-  (`GetProperty`, `GetMethod`, `Invoke`, …) — nor file, process, environment,
+  (`GetProperties`, `GetProperty`, `GetMethod`, `Invoke`, …) — nor file, process, environment,
   registry, interop or network access. → `'code' must only reference the
   OutSystems Model API … (found 'X')`. Unqualified basics still work: `List<T>`,
   `Exception`, `string.Join`, LINQ, `Action<…>`, `obj.GetType().Name`.
@@ -184,7 +239,8 @@ string and end the lambda with `throw new Exception("PROBE:" + s);` — the text
 comes back verbatim in `exceptionMessage`, nothing is saved, the session
 pointer does not move, and `validationMessages` for the in-memory model are
 **still returned** — so a throw-probe also previews TrueChange for an edit
-without committing it. Template: [`examples/ProbeModelWithException.cs`](examples/ProbeModelWithException.cs).
+without committing it. Like any `applyModelApiCode` call, a probe needs an open edit
+session (§ 2.1). Template: [`examples/ProbeModelWithException.cs`](examples/ProbeModelWithException.cs).
 
 Older recipes that reached members by reflection have typed replacements;
 see [`reference/lambda-contract.md`](reference/lambda-contract.md) § "Sandbox".
@@ -198,6 +254,9 @@ in place: read the text, transform it, then call `SetValue`, `SetArgumentValue` 
 differs by property (`[ValueExpression[…]]`, `[Visible[…]]`).
 `obj.GetType().GetInterfaces()` also passes the sandbox. Use it to find which
 interfaces a widget actually implements when a cast or member fails to compile.
+It is the only reflection call that passes — `GetProperties` is still rejected.
+To list a type's settable members, read its interface in [`docs/`](docs/)
+(e.g. `IInput` in `docs/ServiceStudio.Plugin.NRWidgets.Generated.cs`).
 
 ## 2. Reading before writing
 
@@ -205,11 +264,36 @@ Before mutating an OML, **always** call `getDataModel` first. Its output is the
 existing data model rendered as the same Model API dialect you have to emit —
 pattern-match against it.
 
+**To get oriented, or to answer a read-only question about the whole module, run the
+inventory probe first:** [`examples/ProbeModuleInventory.cs`](examples/ProbeModuleInventory.cs).
+One throw-probe returns entities with attribute types, structures, screens per flow with
+their roles, server actions with folders, client actions, roles, integrations and
+references, plus the module's TrueChange messages. Verified 2026-10-17: a 17-entity,
+15-screen module came back as ~5.6k characters, where `getDataModel` alone was ~113k and
+too large to return inline. Then drill in with the `get*` tools only where the question
+or the edit needs detail. A module summary built from one getter per element took over
+11 minutes and 28 calls in testing.
+
+> **A throw-probe is a read, even though it goes through `applyModelApiCode`.** It
+> saves nothing, the session pointer doesn't move, and the module is untouched (§ 1.1).
+> Use it when the user says "don't change anything". It still needs an edit session
+> (§ 2.1), so a read-only task runs `startOmlEditSession`, the probe, then
+> `endOmlEditSession` (expect `discardedChanges: false`), and gives the Beta notice for
+> those session calls. If `startOmlEditSession` says a session is already open and you
+> didn't start it, don't probe inside it, because it would read that session's working
+> copy rather than the live module, and don't end it. The sidecar `get*` reads show that
+> same working copy (§ 2.1), so they can't give a live summary either. Tell the user a session
+> is open, and ask them how to resolve it before you summarise. In testing, an agent told "don't change anything" avoided `applyModelApiCode`
+> altogether and fell back to one `getScreen` per screen: 36 calls for a summary the
+> inventory probe returns in one. For a structured summary (names, types, counts,
+> roles), the probe plus at most two or three follow-up reads is the budget. Call
+> `getScreen` and similar only when the user asks for screen-level detail.
+
 | Tool | When to use |
 |---|---|
 | `getDataModel` | Entities, attributes, foreign keys, identifier attributes (this module + entities reachable through references) |
 | `getStructures` | All structures and their attributes |
-| `getActionNames` + `getServerAction` / `getClientAction` / `getServiceAction` | `getActionNames` takes `objectType: "server" \| "client" \| "service"` to list top-level action names, then fetch one by name |
+| `getActionNames` + `getServerAction` / `getClientAction` / `getServiceAction` | `getActionNames` takes `objectType: "server" \| "client" \| "service"` and lists the module's actions, including those inside folders, plus referenced ones (`IsReferenced: true`). Then fetch one by name |
 | `getScreenNames` + `getScreen` | Screen layout, widgets, screen actions |
 | `getWebBlockNames` + `getWebBlock` | Web blocks |
 | `getRoleNames` + `getRole` | Roles |
@@ -217,25 +301,88 @@ pattern-match against it.
 | `getEvents` / `getEventHandlers` / `getIntegrations` / `getTimers` / `getUserExceptions` / `getRoleExceptions` / `getLocales` | Other top-level element collections |
 | `getException` / `getImage` / `getResource` / `getScript` / `getEmailTemplate` / `getExternalSite` / `getTheme` | Single named element |
 | `getSerializedObject` / `getSerializedObjectByKey` / `getSerializedObjectByNameAndType` | Raw JSON serialization of an object (by current pointer, by key, or by name + fully-qualified type) |
-| `runQuery` | Generic ModelQL query against the eSpace — use when no specific read tool fits. Query always starts with `Root { … }` |
+| `getObjectByCompoundKey` | **You already hold a compound key** (an object address) for a screen action, which has no tool of its own, or for something nested inside a screen, block or action (a widget, variable, aggregate or node): read that one object instead of its owner. A key for a screen, block, role, server, client or service action, or anything else that has a tool of its own: use that tool |
+| `getReferrers` | **What uses an element in this module**, before you delete or rename it. `name` + `type` list every caller and consumer. Empty means nothing in this module: a Public element can still be used by other modules |
+| `getDataExposure` | **What reaches the browser**, for a security or data-exposure audit: every aggregate, SQL query, data action and variable with the entities and attributes it exposes, grouped by entity. `includeServerSide` adds server-side aggregates and session variables. For an audit pass `includeServerSide: true`: the default leaves out the aggregates and SQL queries inside server actions, yet a server action that a client action calls sends its outputs to the browser. A starting point, not the audit: review by hand every source with `resolutionFailed: true` (`unresolvedCount` above 0) and every SQL query, which reports only its output entities |
+| `runQuery` | Generic ModelQL query against the eSpace — use when no specific read tool fits. Query always starts with `Root { … }`. **The only read tool that returns the audit fields** (who changed what, see below) |
 | `getValidationMessages` | TrueChange validation messages against the current pointer's OML; optional `filter` of `info` / `warning` / `error` |
-| `listApps` | The open module + its loaded references, each with `moduleType` (see § 4.1) |
+| `listOpenModules` | The open modules (one row per tab, with `tabId`), each with `moduleType` (see § 4.1). `listApps` on early contract 1 builds |
+| `searchApps` | The environment's modules, open or not, grouped by application (§ 0.1) |
 
+Every read tool except `getReferrers` and `getDataExposure` goes through the sidecar.
+Without an edit session, those reads snapshot the live module and reuse that snapshot while
+the module is unchanged. While an edit session is open, they read its working copy instead
+(§ 2.1). `getReferrers` and `getDataExposure` run inside Service Studio on the live module:
+they take no snapshot, are safe in parallel, and miss your unmerged applies, so run them
+before editing or after `omlMerge`. See
+[`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md).
 
-> **First read after a fresh snapshot can race.** Several read calls issued in
-> parallel right after `omlReset` (or at session start) may fail with
-> `OML not found: …-in.oml` / `Could not find file …-in.oml`. A lone call
-> works, and so does a retry. Issue the first read on its own, then parallelise.
->
 > **`getDataModel` is verbose.** It returns a `(OutSystems.Model.IReference …) => { … }`
 > lambda where ~70% is `AddDependency(ParseGlobalKey(…))` lines for System /
 > OutSystemsUI / Charts / Maps entities, with the module's own entities in the
 > middle. For orientation prefer `runQuery "Root { Entities { Name } }"`.
 
-Read tools auto-snapshot the live module on the first call and subsequently
-follow the session pointer, so they always see the state of the last successful
-mutation (see [`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md)).
 Full catalogue with input shapes: [`reference/verb-reference.md`](reference/verb-reference.md).
+
+### Who changed it: per-element audit fields
+
+Every top-level element (screen, web/mobile block, server/client/service action,
+entity, structure, …) stores `CreatedBy`, `LastModifiedBy`, `LastModifiedDate`,
+`LastMergedBy` and `LastMergedDate`. **`get*`, `getSerializedObject*` and
+`getObjectByCompoundKey` leave these fields out**, so it's wrong to say "the model has
+no changed-by field" after reading an element with them. Read them with `runQuery`:
+
+```graphql
+# Screens (Traditional: WebFlows / WebScreen; Reactive & Mobile: MobileFlows / MobileScreen)
+Root { WebFlows { Name Nodes { ... on WebScreen { Name CreatedBy LastModifiedBy LastModifiedDate } } } }
+# Blocks
+Root { WebFlows { Name Nodes { ... on WebBlock { Name LastModifiedBy LastModifiedDate } } } }
+# Actions, entities and the other Root collections take the fields directly
+Root { ServerActions { Name LastModifiedBy LastModifiedDate } }
+```
+
+- The fragment `... on WebScreen` is required: a flow's `Nodes` also holds types with no
+  `Name` (`GoToDestination`, …), and selecting `Name` without a fragment fails the whole query.
+  Nodes of other types come back as `{}`: skip them.
+- Values are Service Studio short usernames (`pvo`), not full names, and dates have no
+  timezone. Unset values come back as `null` and `0001-01-01T00:00:00`: report those as
+  "not recorded", not as a date.
+- **Don't answer with `searchApps`' `lastChangedBy` / `lastChangedAt`.** They describe the
+  module's last uploaded version, so they name whoever published last, whatever they touched.
+  If you show both, label which is which.
+- Several elements with the identical `LastModifiedDate` were usually saved in one go: say so
+  when it matters.
+- `Root` (`ESpace`) itself has none of these fields. Widgets and nodes inside a screen
+  were not checked.
+
+Verified 2026-11-27 on 11.55.99.65464, Traditional module (`WebScreen`, `WebBlock`, `Entities`,
+`ServerActions`; `Structures` accepts the fields). The `MobileFlows` / `MobileScreen` form follows the same pattern but
+was not verified live.
+
+> **Outside an edit session, read one module one call at a time** (the sidecar reads;
+> `getReferrers` and `getDataExposure` take no snapshot). A read that finds
+> no usable snapshot writes a new `<runId>-in.oml` and deletes the previous one. That
+> happens on the first read after `openModule` or `endOmlEditSession`, and after the
+> user edits the module. Reads fired in parallel at that moment delete each
+> other's files, and all but one fail with `OML not found: …\ServiceStudio.MCPServer\<runId>-in.oml`
+> or `Could not find file '…-in.oml'`. Verified 2026-11-19: three of four parallel
+> reads right after `openModule` failed, and each passed when run on its own. The
+> error says nothing about your call: run the failed read again, alone. Inside an
+> edit session, reads reuse the working copy and don't delete anything, so parallel
+> reads are safe there.
+
+> **A compound key a tool already gave you is the cheapest way back to that object.**
+> Compound keys are object addresses, such as
+> `/NRWebFlows.15JknNSso0m4DVQpt5JV6w/NodesShownInESpaceTree.p6XvuJYzsUGg8zneWK7lbg/Widgets.fNPE_tNqcUiapRRopGTB3g`
+> (a widget). `getReferrers` returns one for nearly every referrer, addressing the nearest
+> element that contains the reference. By the referrer's `kind`: a screen, block, role, or
+> server, client or service action, read it with its own tool, using `name` (a Traditional
+> screen or block: `getScreenTraditional` / `getWebBlockTraditional`); a screen action, which
+> has no tool, or anything nested (a widget, variable, aggregate or node), pass the key to
+> `getObjectByCompoundKey` (Model API code, not JSON); no `compoundKey`, use `name` and
+> `location`. Inside an edit session the key comes from the live module but
+> `getObjectByCompoundKey` reads the working copy, so an object you changed or deleted in the
+> session, or one the user added after it started, may come back edited or not be found.
 
 > **`includeJson` is a required argument on the code-returning read tools**
 > (`getDataModel`, `getStructures`, the `get<Element>` by-name reads, etc. —
@@ -244,8 +391,9 @@ Full catalogue with input shapes: [`reference/verb-reference.md`](reference/verb
 > host overrides whatever you send and forces `"Never"`** before calling the
 > sidecar — so the value is effectively ignored, yet the field must still be
 > present or the MCP call fails to deserialize. **Always pass `"Never"`.** The
-> name-list tools (`getScreenNames`, `getRoleNames`, …), `listApps`,
-> `runQuery`, and `getValidationMessages` take no `includeJson`. By-name reads
+> name-list tools (`getScreenNames`, `getRoleNames`, …), `listOpenModules`,
+> `searchApps`, `runQuery`, `getValidationMessages`, `getReferrers`, `getDataExposure`
+> and `getObjectByCompoundKey` take no `includeJson`. By-name reads
 > (`getServerAction`, `getScreen`, …) name the element with `objectName`.
 
 > **Probing tips (verified 2026-10-20).**
@@ -261,8 +409,63 @@ Full catalogue with input shapes: [`reference/verb-reference.md`](reference/verb
 > lines, but `AddDependency` throws inside `applyModelApiCode` even for an
 > already-resident element (§ 8). Copy the *shape* of the calls, and resolve
 > referenced elements through `eSpace.References.Named("…")`.
+>
+> **Read-back is creation code, so never replay it to edit.** `getServerAction`
+> returns an existing action as `eSpace.CreateServerAction("X")` plus a `Folder =`
+> line. Running that adds a second action. To change an existing element, look it up
+> and mutate it in place: `eSpace.ServerActions.Named("X")`, which also finds actions
+> inside folders. Verified 2026-10-17: `CreateServerAction("DoLogout")` on a module
+> that already had `DoLogout` in a folder silently produced `DoLogout2` with
+> `Folder == null`, and TrueChange did not flag the duplicate. See
+> [`reference/patterns-by-element.md`](reference/patterns-by-element.md) § "Editing an
+> existing element".
+
+## 2.1 The edit session: start it before the first write
+
+**`applyModelApiCode` only runs inside an edit session.** Without one it fails with
+`No OML edit session is started. Call startOmlEditSession before making edits.` A
+mutating task goes:
+
+1. **`startOmlEditSession`**: `{ "input": { "eSpaceName": … }, "sessionToken": … }`
+   → `{ "started": true }`. It checks out a **working copy** of the module. Call it
+   once per module, after the reads that tell you what to change and before the first
+   `applyModelApiCode`.
+2. **`applyModelApiCode`**, as many times as the task needs (§ 3). Each clean call
+   builds on the working copy and returns a new `mutatedOmlPath`.
+3. **`omlMerge`** the latest `mutatedOmlPath` (§ 3.1). **A merge doesn't end the
+   session.** After `merged: true` the working copy is still checked out: the next
+   apply builds on it and returns a new path to merge.
+4. **`endOmlEditSession`**: `{ "input": { "eSpaceName": … }, "sessionToken": … }`
+   → `{ "ended": true, "discardedChanges": false }`, once the last merge returned
+   `merged: true`. It deletes the working copy, so reads see the live module again.
+   `discardedChanges: true` means edits applied after the last merge were thrown away,
+   and they can't be recovered (verified 2026-11-19: `false` after a session whose
+   edits were all merged).
+
+**While the session is open, reads show the working copy**: the module as it was at
+step 1, plus your applies. They never show the user's later edits in Service Studio.
+Reading again doesn't refresh it, and neither does a merge. Only ending the session
+and starting a new one does.
+`getReferrers` and `getDataExposure` are the exception: they read the live module, so they
+miss your unmerged applies. Run them before editing, or after `omlMerge`.
+
+**One session per module, shared by every caller.** The session lives in Service
+Studio, not in your conversation or your token. When one is open, `startOmlEditSession`
+fails with `An OML edit session is already started for this module. Call
+endOmlEditSession before starting a new one.` It may have been left by an earlier
+conversation or another agent, and its working copy may hold unmerged edits that
+`endOmlEditSession` would discard. If you didn't start it in this conversation, ask
+the user before ending it, and don't apply on top of it.
+
+**End the session before closing the module.** `closeModule` refuses a module with an
+open session (§ 0.1).
+
+**Discarding can't be undone.** `endOmlEditSession` and `omlReset` both throw away
+unmerged edits for good (§ 3.1). If the user might want the work back, merge it first.
 
 ## 3. The `applyModelApiCode` invocation shape
+
+Start an edit session on the module first (§ 2.1).
 
 ```jsonc
 // agent → MCP server (call tool applyModelApiCode)
@@ -278,23 +481,27 @@ Full catalogue with input shapes: [`reference/verb-reference.md`](reference/verb
 
 What the host does behind that call:
 
-1. Snapshots the open module to `%TEMP%\ServiceStudio.MCPServer\<runId>-in.oml`.
+1. Takes the edit session's working copy (§ 2.1) as input: the module as of
+   `startOmlEditSession`, plus your earlier clean applies.
 2. Allocates `<runId>-out.oml` as the save destination.
-3. Rewrites your lambda — strips the trailing `}`, appends
-   `eSpace.Save("<runId>-out.oml")`, re-closes — and forwards it (plus merged
-   `imports` and the input path) to the sidecar's `applyModelApiCode` verb over
-   stdio JSON-RPC.
-4. If the out file was written and no exception was reported, advances the
-   per-module session pointer to the out file so the next read sees your
-   change.
+3. Forwards your lambda unchanged (plus merged `imports`, the input path and
+   the save path) to the sidecar's `applyModelApiCode` verb over stdio
+   JSON-RPC. The sidecar runs it, auto-arranges the action flows it changed,
+   then saves to `<runId>-out.oml`. (Earlier releases appended
+   `eSpace.Save("<runId>-out.oml")` to your lambda instead, so the save ran
+   before the arrange and none of the arrange was kept.)
+4. If the out file was written and no exception was reported, makes the out
+   file the new working copy (the session pointer), so the next read and the
+   next apply see your change.
 
 Response (returned directly as the tool result):
 
 ```jsonc
 {
   "exceptionMessage":   "",  // string — runtime error text; non-empty means the code compiled and ran but threw, so nothing was saved
+  "exceptionStackTrace": "…", // string — only when the code threw, even with an empty message: up to 20 lines of stack trace. Absent on a clean run, and earlier releases never send it
   "stdoutOutput":       "",  // string — captured stdout (your code cannot write to it: Console is sandboxed out, § 1.1)
-  "stderrOutput":       "",  // string — captured stderr (host log lines, e.g. "Action Flow auto arrange completed")
+  "stderrOutput":       "",  // string — captured stderr (host log lines, e.g. "Action Flow auto arrange completed" when a flow changed)
   "validationMessages": [],  // ValidationMessage[] — TrueChange errors/warnings against the resulting model; non-empty does NOT mean the save failed
   "mutatedOmlPath":     ""   // string — path to the saved OML on a clean run; "" when nothing was saved. Hand it to omlMerge (§ 3.1).
 }
@@ -336,6 +543,10 @@ Each `validationMessages` entry is an object, not a line of text:
 > Long diagnostic sets are truncated at 4000 characters with a trailing note
 > giving the total count. Saved-but-invalid models surface as a clean result
 > whose `validationMessages` contains a `type: "Error"` entry.
+>
+> A client may show only the message: Claude Code shows `An error occurred invoking
+> 'applyModelApiCode': <message>`, without the code names used in this file. Tell errors
+> apart by the message text.
 
 > **`OML_TOOL_HOST_FAILURE` (`[Error -32099] Oml Tool cannot be used outside
 > OutSystems Service Studio.`) is NOT a code problem — do not retry or rewrite
@@ -347,24 +558,31 @@ Each `validationMessages` entry is an object, not a line of text:
 | Outcome | Channel | `exceptionMessage` | `validationMessages` | `mutatedOmlPath` | Session pointer |
 |---|---|---|---|---|---|
 | Clean run | result | empty | `[]` (or warnings only) | path | advances |
-| Runtime exception failure | result (or an MCP tool error) | populated | — | `""` | unchanged |
+| Runtime exception failure | result (or an MCP tool error) | populated, plus `exceptionStackTrace`; a throw with an empty message leaves only the trace | — | `""` | unchanged |
 | **Compile error failure** (malformed C#) | **MCP tool error** — no result at all | — | — | — | unchanged |
 | **Sandbox rejection** (`Console`, `System.…`, reflection, or a non-`OutSystems.Model` import — § 1.1) | **MCP tool error** — no result at all | — | — | — | unchanged |
 | **Throw-probe** (deliberate `throw new Exception("PROBE:…")`, § 1.1) | result | your probe text | in-memory model's messages | `""` | unchanged |
 | **Silent no-op** (lambda compiles + saves but never touches `eSpace` — e.g. `eSpace => { var n = eSpace.Name; }`) | result | empty | `[]` | path | advances — but to an **unmodified** OML |
 | **Saved but invalid** (clean compile + save, but the model has a TrueChange error) | result | empty | has a `type: "Error"` entry | path | advances — but to an **invalid** OML |
-| **Runner process-crash** (an unsupported API member kills the sidecar mid-run) | result | **empty** | `[]` | `""` | unchanged |
+| **Runner process-crash** (an unsupported API member kills the sidecar mid-run) | result | **empty**, and no `exceptionStackTrace` | `[]` | `""` | unchanged |
 
 > **⚠️ The process-crash row wastes the most time.** An unsupported API member
-> kills the sidecar mid-run, giving **empty everything** — including
-> `stdoutOutput`, so breadcrumb prints can't localise it. Unlike a runtime
-> failure (which populates `exceptionMessage`) or a compile failure (which
+> kills the sidecar mid-run, giving **empty everything**, so a throw-probe at
+> the end never reports. Some clients surface it instead as a process-exit
+> error ("exited with code 2", no stdout); treat that the same way. Unlike a runtime
+> failure (which populates `exceptionMessage`, and `exceptionStackTrace` on current
+> releases) or a compile failure (which
 > never reaches the result channel at all), a crash is silent on
 > every channel; it is **not** "no module open." Recovery: bisect, don't
 > re-read your code — `eSpace => { throw new Exception("PROBE:ok"); }` coming
 > back with `PROBE:ok` proves the session is
 > healthy, then re-issue with one risky member per call until it dies. Full
 > treatment + known crash members: [`reference/lambda-contract.md`](reference/lambda-contract.md).
+>
+> An empty `exceptionMessage` with an `exceptionStackTrace` is not a crash: the
+> code threw an exception with an empty message, and the trace shows where.
+> Earlier releases send no trace, so there that throw looks like a crash, and
+> bisecting finds the statement that throws.
 
 The **silent no-op** is the only outcome where the response looks "successful"
 but the OML wasn't actually mutated. Defend against it by always actually
@@ -390,6 +608,14 @@ diagnostics means a wrong method/property name; a `type: "Error"` entry in
 targeted fixes in [`reference/traditional-ui-creation.md`](reference/traditional-ui-creation.md);
 pointer mechanics in [`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md).
 
+**Don't silently substitute when creation fails.** If the widget or element the user
+asked for won't create, for example a Traditional `ITableRecordsWidget`, fix the error
+against the docs and the verified recipes. Swapping in something else (a ListRecords
+instead of a table) without saying so is not an acceptable fallback. If you can't fix
+it, stop and report the failure along with the alternative you propose. The
+Traditional table recipe is in
+[`reference/traditional-ui-creation.md`](reference/traditional-ui-creation.md) § "Recipe 5b".
+
 ## 3.1 Finalising — auto-merge after the last mutation
 
 **Once the final `applyModelApiCode` call that satisfies the user's request
@@ -411,49 +637,75 @@ Service Studio.
 > Whether the merge opens Service Studio's Compare-and-Merge window for the user
 > or is accepted with no dialog is the **user's setting**, not something you pass
 > or can influence. Either way the call returns only once the merge has resolved,
-> and `merged: true` means it is **done** — the change is in the module. Always
+> and `merged: true` means it is **done** — the change is in the module, except a
+> secret site property's default (see **Secret site properties** below). Always
 > check that field rather than inferring success from the call returning. Do not
-> re-call `omlMerge` with the same `mutatedOmlPath` "to be sure": a successful
-> merge deletes that file as a side effect, so a repeat call fails with a
-> file-not-found error that says nothing about whether the *first* call worked.
-> Trust `merged` on the first response and stop.
+> re-call `omlMerge` with the same `mutatedOmlPath` "to be sure". Trust `merged` on
+> the first response and stop.
 
 > **`eSpaceName` is required**, same as `omlReset` — it decides which open module the
 > mutated OML is compared against. Omitting it fails the call.
 >
-> **Envelope note.** Like every tool except `listApps`, `omlMerge` takes its
+> **Envelope note.** Like every tool except `listOpenModules`, `omlMerge` takes its
 > arguments inside `input` plus the top-level `sessionToken` (§ 0):
 > `{ "input": { "eSpaceName": ..., "mutatedOmlPath": ... }, "sessionToken": ... }`.
 
 `omlMerge` merges the supplied OML into the named module and blocks until that
 resolves. Depending on the user's setting, it either opens the Compare-and-Merge
 window for them to review — which may take minutes — or accepts the changes with
-no dialog and returns right away.
+no dialog and returns right away. For a review, Studio brings the module's tab to the
+front so the window shows, so tell the user a merge is waiting for them. Claude Code
+aborts a call that sends nothing for 300 s and Studio sends no progress while the
+window is open, so a longer review loses the response although the merge still goes
+through (verified 2026-11-24; see [`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md)). A merged module
+has unsaved changes in Studio: closing it (§ 0.1) makes Studio ask the developer to save.
 
-**Once resolved, it also clears that module's session pointer**, so the next
-tool call re-snapshots the live module — which by then holds whatever the user
-accepted. No follow-up `omlReset` is needed to get back in sync, but the chain
-does *not* continue past a merge: a later `applyModelApiCode` starts a new
-chain off the live module. Merge once at the end rather than merging
-intermediate states.
+**A merge doesn't end the edit session or reset its working copy** (§ 2.1). After
+`merged: true` you can keep applying, and each new `mutatedOmlPath` is merged the
+same way. That makes an intermediate merge a safe checkpoint on a long task. Once the
+last merge returns `merged: true`, call `endOmlEditSession`.
 
-The pointer is dropped once the merge resolves — so a rejected or closed merge
-also leaves the agent on the live module. Nothing is lost when the merge
-doesn't succeed (the OML stays on disk at the `mutatedOmlPath` you passed),
-but **keep that path** in case the user wants to bring the work back. See
-[`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md).
+**`merged: true` doesn't mean the user kept everything.** They can leave some of your
+changes out in the Compare-and-Merge window. The working copy keeps those changes, so
+your next merge proposes them again. If the user says they left something out, end the
+session and start a new one before you continue.
+
+**Secret site properties.** Reads never show the default value of a site property marked as
+Secret, and you can't set, change or remove one: `omlMerge` leaves it out and still returns
+`merged: true`. Its `message` names a default you set: tell the user the value wasn't set because
+the property is secret; its value is set in Service Center. A default you remove isn't named,
+because it looks the same as the withheld one: tell the user it wasn't removed, and that they
+remove it in Service Studio. If you mark a site property as Secret, the merge removes the default
+value it had, and `message` says so: tell the user. Never
+turn Is secret off to set a default: the value would sit in the module in plain text, and
+publishing it that way clears the value set in Service Center. If `omlPublish`'s `reason` says a
+secret site property still has a Default Value, tell the user to remove it in Service Studio as
+the message says. Don't change Is secret yourself to do it: turning it off and back on in one
+apply is undone by the merge, and across two merges it can clear the value set in Service Center.
+
+Nothing is lost when a merge doesn't succeed: the working copy still holds your
+edits. Merge the same path again only after a passing refusal, such as Studio being
+busy. If the user cancelled the merge, ask them how to proceed. If you fix the cause
+with another apply, merge the new `mutatedOmlPath`. See
+[`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md) for each
+`message`, and the failed-merge recovery below.
+
+> **After an automatic merge, an open flow canvas does not redraw** (verified
+> 2026-10-17). The model is updated — the properties panel and expression editor show
+> the new values — but the canvas keeps drawing old labels until the user navigates
+> away and back. Mention this when the user has the changed flow open.
 
 > **`merged: false` with "The merge failed. See the log for details."** The real
 > reason appears only in a Service Studio dialog. No log file is written that you
 > can read. Do not retry with the same file.
 >
 > 1. Ask the user what the dialog says.
-> 2. `omlReset` the module.
-> 3. Re-apply the changes against the live module, without whatever caused the failure.
+> 2. `endOmlEditSession`, then `startOmlEditSession` again for a fresh copy of the live module.
+> 3. Re-apply the changes, without whatever caused the failure.
 > 4. Merge the new `mutatedOmlPath`.
 >
-> **Known cause (verified 2026-10-01):** setting `IMobileTheme.IconLibrary`. Older
-> Service Studio builds reject the whole merge with *"Update Service Studio to merge
+> **Known cause (verified 2026-10-01):** setting `IMobileTheme.IconLibrary`. Contract 1
+> builds ([`reference/contracts.md`](reference/contracts.md)) can reject the whole merge with *"Update Service Studio to merge
 > the module. The feature Theme Icon Library is not supported in this version."*
 > The trap: editing `Theme.StyleSheet` makes the sidecar report an `InvalidIconLibrary`
 > error ("Allowed libraries are: FontAwesome4.0, Phosphor2.0"), and setting
@@ -485,14 +737,33 @@ but **keep that path** in case the user wants to bring the work back. See
 
 ### Flow layout is a completion gate — do it before you merge
 
-**Every action (server or client) that gained new or spliced nodes must get a
-full visual layout pass** — a BFS walk from the start node assigning
-coordinates level by level, `Connected*` helpers preferred over manually
-setting `Target`, and a splice-link read-back — before the task is
-considered complete. A flow that is logically correct but visually tangled
+**Every action (server or client) that gained new or spliced nodes must be laid out**
+before the task counts as complete. How depends on who drew the flow:
+
+- **A flow you created in this task** gets the **full layout pass**:
+  - a branch-aware walk from the Start node that places each If, Switch and For Each
+    branch in its own column and puts merge points below their deepest branch;
+  - `Connected*` helpers preferred over setting `Target` by hand;
+  - a splice-link read-back;
+  - a final check that no two nodes share a grid cell and no forward edge points upward.
+- **An existing flow you edited keeps the developer's layout. Don't re-run the full
+  pass on it**, because that would rearrange their branches. Insert locally: shift every
+  node at or below the insertion row down by one row of the flow's own spacing, put the
+  new node in the freed slot, wire it, and check that no two nodes share a cell
+  (verified 2026-10-17). Recipe: [`reference/model-api-tips.md`](reference/model-api-tips.md)
+  § "Inserting into an existing flow".
+
+A flow that is logically correct but visually tangled
 is not done; treat this as a hard precondition of the auto-merge above, not
-an optional polish step. The host's own "Action Flow auto arrange" (logged on
-stderr) does **not** position hand-wired nodes. Full mechanics: [`reference/model-api-tips.md`](reference/model-api-tips.md)
+an optional polish step. The auto-arrange Service Studio runs before it saves
+(`Action Flow auto arrange completed` on stderr) only clears collisions: it
+moves a new node that overlaps or crowds another straight down, pushes the
+existing nodes below it down together, keeping their spacing, until the first
+is 1300 below the new node, and shifts a flow off the canvas edge. The node it
+landed on and everything above it stay put, and the merge window lists the
+pushed nodes as changed. It doesn't lay out branches, so
+a fully stacked flow comes out as one column, not in flow order (End can land
+above Start), and earlier releases kept none of it. Full mechanics: [`reference/model-api-tips.md`](reference/model-api-tips.md)
 § "Manipulating Nodes in Logic Flows"; a ready typed layout lambda:
 [`examples/LayoutActionFlow.cs`](examples/LayoutActionFlow.cs).
 
@@ -500,21 +771,22 @@ stderr) does **not** position hand-wired nodes. Full mechanics: [`reference/mode
 
 - The task was read-only — no `applyModelApiCode` fired, so there is no
   `mutatedOmlPath`.
-- The user asked you to discard the chain — call `omlReset` instead.
+- The user asked you to discard the changes. Call `endOmlEditSession` instead.
 - Every `applyModelApiCode` call returned `mutatedOmlPath: ""` (compile error,
   runtime exception, nothing saved) — there is nothing to merge.
 
-To deliberately discard an in-flight chain, call `omlReset eSpaceName=<module>`
-— it drops that module's pointer and re-snapshots the live module on the next
-read. Failed `applyModelApiCode` calls don't need it; the pointer stays put on
-its own.
+In every case, end the session with `endOmlEditSession` when you are done with the
+module. Failed `applyModelApiCode` calls don't need anything: the working copy stays
+where it was.
 
-**Reset is reversible.** It drops the pointer, not the file: the discarded OML
-stays at the `mutatedOmlPath` the last apply returned, and passing that to
-`omlMerge` brings the changes back. `omlReset` doesn't hand the path back to
-you, so hold onto it before resetting — recovery is available until Service
-Studio restarts. `discardedChanges: true` means a chain was actually thrown
-away; `false` means there was nothing in flight (not a failure).
+**Discarding can't be undone.** `endOmlEditSession` deletes the working copy, along
+with any edits that weren't merged. `omlReset` also ends the session and throws those
+edits away. It leaves the file on disk, but `omlMerge` refuses it, because it only
+accepts the working copy the module currently tracks
+([`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md)). If the user
+might want the work back, merge it before you discard. `omlReset` only acts when there
+are unmerged edits: `discardedChanges: false` means it did nothing, and the session is
+still open.
 
 ## 3.2 Refreshing references and publishing
 
@@ -523,10 +795,11 @@ Their schemas don't declare `sessionToken`; send it anyway (§ 0):
 
 - **`omlRefreshReferences`** — `{ "input": { "eSpaceName": … }, "sessionToken": … }` → `{ message, hasErrors, hasWarnings }`.
   Refreshes every reference to its latest version (Manage Dependencies → *Refresh All*).
-  It does **not** add a new dependency. **It drops the session pointer**: afterwards, reads
-  and writes start again from the live module, so an unmerged chain disappears from view
-  (its last `mutatedOmlPath` is still on disk and can be merged back). Refresh **before**
-  starting a chain, or merge first.
+  It does **not** add a new dependency. **Refresh outside an edit session.** If a session
+  has unmerged edits, the refresh ends it the way `omlReset` does, and those edits are
+  lost. If it has none, the session stays open on
+  a working copy taken before the refresh, which lacks the refreshed references. So refresh
+  before `startOmlEditSession`, or merge, `endOmlEditSession`, refresh, and start a new one.
 - **`omlPublish`** — `{ "input": { "eSpaceName": … }, "sessionToken": … }`. 1-Click Publishes the open module
   and waits for the result. It needs a write permission the user grants in the MCP Server
   dialog; while that is withheld it returns status `blocked`. **Only call it when the user
@@ -540,8 +813,9 @@ Their schemas don't declare `sessionToken`; send it anyway (§ 0):
   rejects the call without a top-level `sessionToken` (`-32002 … requires a valid session token`);
   pass it anyway.
   Verified 2026-10-03: it publishes the **live** module (merge first; an unmerged chain is not
-  published), it requires the session token, and it fails at once with "Module 'X' is not open
-  in Service Studio. Open it before calling omlPublish." if the module isn't open. A clean
+  published), it requires the session token, and it fails at once if the module isn't open
+  (`MODULE_NOT_LOADED`; early contract 1 builds say "Module 'X' is not open in Service Studio. Open it
+  before calling omlPublish."). A clean
   publish of a small module took 16 s and returned
   `{ "published": true, "status": "success", "reason": "", "messages": ["Uploading", "Compiling", "Deploying", "Done"] }`.
   Check `published` / `status`; `reason` explains a failure. When the user has not allowed
@@ -574,8 +848,9 @@ accepted** (§ 1.1): never pass `System`, `System.Linq` (already pre-imported) o
 
 OutSystems 11 modules come in three UI flavours — **Reactive Web**,
 **Mobile**, and **Traditional Web** — plus Service / Library variants. The
-in-process MCP Server surfaces the module's style on every `listApps` hit
-via a `moduleType` field (formerly `style`; values such as `Reactive`, `Mobile`,
+in-process MCP Server surfaces the module's style on every `listOpenModules` row
+(`listApps` on early contract 1 builds) and every `searchApps` module
+via a `moduleType` field (values such as `Reactive`, `Mobile`,
 `Traditional`, `ReactiveLibrary`, `MobileLibrary`, `TraditionalLibrary`,
 `Service`, `Unknown` — `Reactive` verified live 2026-09-30).
 
@@ -619,14 +894,16 @@ O11 BPT use [`examples/AddProcessWithHumanActivity.cs`](examples/AddProcessWithH
 
 | Topic | File |
 |---|---|
-| Full-lambda contract, host wrap mechanics, CS0103 / silent-no-op trap | [`reference/lambda-contract.md`](reference/lambda-contract.md) |
+| Full-lambda contract, what the host does with `code`, earlier-release CS0103 trap, silent no-op | [`reference/lambda-contract.md`](reference/lambda-contract.md) |
 | Naming gotchas (eSpace vs Module, IMobile* vs UI, Signature types) | [`reference/model-api-tips.md`](reference/model-api-tips.md) |
 | Model API namespace catalogue | [`reference/model-api-summary.md`](reference/model-api-summary.md) |
-| MCP tool surface (`applyModelApiCode`, the `get*` read tools, `runQuery`, `listApps`, `getValidationMessages`, host-only `omlReset` + `omlMerge`) | [`reference/verb-reference.md`](reference/verb-reference.md) |
+| MCP tool surface (`applyModelApiCode`, the `get*` read tools, `runQuery`, `listOpenModules`, `getValidationMessages`, host-only `omlReset` + `omlMerge`) | [`reference/verb-reference.md`](reference/verb-reference.md) |
+| Choosing `eSpaceName` (`tabId` / `key` / `name`, `MODULE_AMBIGUOUS`), `listOpenModules`, `searchApps`, `openModule` / `closeModule` statuses, waits and refusals, early contract 1 builds' `listApps` | [`reference/module-discovery.md`](reference/module-discovery.md) |
+| MCP contract numbers, and what differs on a server older than this skill's contract | [`reference/contracts.md`](reference/contracts.md) |
 | Session pointer mechanics, `omlReset`, `omlMerge`, `mutatedOmlPath` | [`reference/mcp-session-pointer.md`](reference/mcp-session-pointer.md) |
 | Module style detection payload, full `*Traditional` verb table, Reactive-vs-Traditional interface mapping | [`reference/module-style-support.md`](reference/module-style-support.md) |
 | Lambda sketches per element type (entity, attribute, action, screen, node positioning); **grouped-aggregate reference-by-alias trap**; **silent renames**, default nodes per action kind, screen access (Anonymous role, role gating) | [`reference/patterns-by-element.md`](reference/patterns-by-element.md) |
-| **Logic beyond basic flows** — SQL (advanced query) nodes, For Each, exception handlers, exposed REST APIs, email sending, timers, site properties, locales, **O11 BPT processes** (`CreateProcess`, human/automatic activities, decisions) — verified recipes + what TrueChange does and doesn't catch | [`reference/logic-and-integrations.md`](reference/logic-and-integrations.md) |
+| **Logic beyond basic flows** — SQL (advanced query) nodes, For Each, exception handlers, exposed REST APIs, email sending, timers, site properties, locales and translations (`CreateOrUpdateTranslation`), **O11 BPT processes** (`CreateProcess`, human/automatic activities, decisions) — verified recipes + what TrueChange does and doesn't catch | [`reference/logic-and-integrations.md`](reference/logic-and-integrations.md) |
 | **Reactive Web** UI *creation* (screen scaffold, block/placeholder instancing, KPI tiles from `Card`, `List` rows, data-bound inline styles via `CreateExtendedProperty`, CSS-bar chart vs `OutSystemsCharts` dependency) | [`reference/reactive-ui-creation.md`](reference/reactive-ui-creation.md) |
 | **Reactive Web** verified widget-creation API (`IList`, `IDropdown`, `IIfWidget`, block instances, screen scaffolding, joins, M2M toggle, role checks) **plus the runner-crash traps** — read before writing widget code | [`reference/reactive-widget-api.md`](reference/reactive-widget-api.md) |
 | **Reactive Web** OutSystemsUI verified block catalog (~45 blocks: `Gallery`, `CardSectioned`, `Counter`, `MasterDetail`, `Tabs`, charts …), per-archetype composition recipes, and the full design-token system with exact values | [`reference/osui-verified-blocks.md`](reference/osui-verified-blocks.md) |
@@ -636,7 +913,7 @@ O11 BPT use [`examples/AddProcessWithHumanActivity.cs`](examples/AddProcessWithH
 | **Traditional Web** UI *creation* (screen, block, widget tree, Preparation + Aggregate, ListRecords binding, `JavaScript` hook; CS0104 / CS0311 prophylaxis) + the Web interface catalogue | [`reference/traditional-ui-creation.md`](reference/traditional-ui-creation.md), [`docs/OutSystems.Model.UI.Web.Generated.cs`](docs/OutSystems.Model.UI.Web.Generated.cs), [`docs/OutSystems.Model.UI.Web.Widgets.Generated.cs`](docs/OutSystems.Model.UI.Web.Widgets.Generated.cs) |
 | Worked C# examples (already full `eSpace => { ... }` lambdas, no `eSpace.Save` — usable verbatim as `code`; their `using` directives map to `imports`) | [`examples/`](examples/) |
 | Namespace doc files (interface/method signatures) plus `BuiltinFunctions.Generated.json` (the OutSystems expression-function catalogue — `Abs`, `Mod`, etc., used in aggregate filters and computed attributes, **not** C# methods callable from `applyModelApiCode`) | [`docs/`](docs/) |
-| MCP host design choices & caveats — temp OML location & cleanup-on-restart, per-module tracking, per-connection approval, security scope, timeouts/port, on-demand server startup | [`../MCP-DESIGN-CHOICES.md`](../MCP-DESIGN-CHOICES.md) |
+| MCP host design choices & caveats — temp OML location & cleanup-on-restart, per-module tracking, per-connection approval, security scope, timeouts/port, on-demand server startup | [`reference/mcp-design-choices.md`](reference/mcp-design-choices.md) |
 
 ## 7. Integration walkthroughs
 
@@ -656,8 +933,9 @@ Server. Start with [`integration-examples/01-add-entity-via-mcp.md`](integration
 ## 8. Known gaps
 
 The MCP host wraps the bundled sidecar's verbs and adds the
-host-only `createSessionToken`, `listApps`, `omlReset`, `omlMerge`,
-`omlRefreshReferences` and `omlPublish` tools. Current gaps:
+host-only `createSessionToken`, `listOpenModules`, `searchApps`, `openModule`,
+`closeModule`, `omlReset`, `omlMerge`, `omlRefreshReferences` and `omlPublish` tools.
+Current gaps:
 
 - **The generated [`docs/`](docs/) miss the O11 process (BPT) API.** It exists
   and works — `eSpace.CreateProcess` / `eSpace.Processes`
@@ -668,9 +946,17 @@ host-only `createSessionToken`, `listApps`, `omlReset`, `omlMerge`,
   Workflows API and fails on an O11 module (`Process objects can't be children
   of Module objects`); its old examples are parked in
   [`examples/odc-workflows-unsupported-on-o11/`](examples/odc-workflows-unsupported-on-o11/).
-- **Translations can't be written.** `eSpace.GetOrCreateLocale(Culture.X)`
-  creates a locale and `eSpace.ApplyToTextResources(...)` walks the text
-  resources (read-only), but there is no typed API to set a translated value.
+- **A secret site property's default value can't be read or written.** Reads leave it out, so a
+  missing default can be withheld rather than empty, and `omlMerge` never merges a change to it
+  (§ 3.1).
+- **Translations are writable, but no read tool shows them.** `CreateOrUpdateTranslation(culture, id, value)`
+  works on a Reactive `IMobileScreen` and `ITextWidget`, even though the generated
+  [`docs/`](docs/) list it only for Traditional screens. `getScreen` emits no translations and
+  `getLocales` lists locale names only, so read them with a throw-probe. **Deleting and
+  recreating a translated widget silently drops its translations**, and so does rebuilding UI
+  from `getScreen` read-back. Ids, reading, removal and what edits preserve:
+  [`reference/logic-and-integrations.md`](reference/logic-and-integrations.md) § "Locales and
+  translations" (verified 2026-11-16).
 
 - **No `getModelApiDoc` / `getModelApiExamples` analogue.** The static
   [`docs/`](docs/) and [`examples/`](examples/) folders are your reference.
@@ -679,9 +965,9 @@ host-only `createSessionToken`, `listApps`, `omlReset`, `omlMerge`,
   list tool (or `getDataModel`/`getStructures`) and filter client-side, or
   write a targeted `runQuery` query instead.
 - **No "rewind by N saves" verb.** The pointer only advances on success;
-  `omlReset` drops the chain and re-snapshots the live module. No general
-  undo, though a reset is reversible within the session — the discarded copy
-  stays on disk and merges back via the last `mutatedOmlPath`.
+  `omlReset` drops the chain and re-snapshots the live module. There is no
+  general undo, and a reset can't be undone either: `omlMerge` refuses the
+  discarded copy.
 - **Adding a new external / cross-module dependency is not supported.** A
   snippet referencing a not-yet-resident element (e.g.
   `eSpace.AddDependency(globalKey)` / `eSpace.RefreshDependency(globalKey)` for
@@ -698,8 +984,8 @@ host-only `createSessionToken`, `listApps`, `omlReset`, `omlMerge`,
   including `ExcelFile`, and with a default-named node (verified 2026-10-01).
   Generate CSV text in a server action and download it from the client instead.
   Excel opens it directly.
-- **Theme Icon Library** cannot be set on older Service Studio builds, because
-  the merge is rejected (§ 3.1). You don't need to set it: theme stylesheet edits
+- **Theme Icon Library** cannot be set on contract 1 builds, because
+  the merge can be rejected (§ 3.1, [`reference/contracts.md`](reference/contracts.md)). You don't need to set it: theme stylesheet edits
   merge and publish fine with `IconLibrary` left null.
 - **Edits to a non-empty block or screen stylesheet are not reliably published.**
   This does not apply to the theme stylesheet: theme edits published 3 times out of 3.
@@ -716,6 +1002,21 @@ host-only `createSessionToken`, `listApps`, `omlReset`, `omlMerge`,
     a screenshot alone can't tell you whether it deployed. If it is stale, hand the CSS to
     the user as a file to paste into the stylesheet editor in Service Studio and publish
     from there.
+- **Don't rely on `IRestService.CrossSiteRequests = Restrict` for CORS.** It has no
+  runtime effect (verified 2026-10-17): the property can be set, TrueChange is silent,
+  it survives merge and publish, yet the published API still answers a foreign `Origin`
+  with `Access-Control-Allow-Origin: *`, on the request and on the preflight. Its API doc
+  comment is "TBD", and Service Studio's UI doesn't expose it. Don't set it to restrict
+  cross-origin access. If the user needs CORS restricted, tell them it has to be enforced
+  another way, and that the setting is under review.
+- **The open-module list doesn't say which environment a module came from** (verified
+  2026-10-17 on `listApps`). With modules from two infrastructures open, they come back in
+  one list with no server or environment field. `omlPublish` publishes each module to the
+  server it was opened from. Same-named modules in different tabs no longer collide: a name
+  that matches several tabs fails with `MODULE_AMBIGUOUS`, so pass the `tabId` (§ 0.1).
+  `searchApps` names its `environment` and marks only the tabs connected to it. On older
+  builds, which address modules by name only, confirm with the user which module and
+  environment they mean whenever two open modules could share a name.
 - **Widget sequences can be reordered.** `IContainer.Widgets`, `ILink.Widgets` and
   `IPlaceholderContentWidget.Widgets` are `OutSystems.Model.ISequence<IMobileWidget>`,
   with `MoveToStart`, `MoveToEnd`, `MoveBeforeSibling`, `MoveAfterSibling` and
@@ -738,11 +1039,26 @@ Quick checklist (each already covered in detail above):
   yields static/client entities, so a server-entity setter throws
   `InvalidOperationException`. Filter with
   `.OfType<OutSystems.Model.Data.IServerEntity>()` first (not a default import).
-- Omitting `includeJson` on code-returning read tools — always pass `"Never"` (§ 2).
+- Omitting `includeJson` on code-returning read tools — always pass `"Never"` (§ 2), except on
+  `getObjectByCompoundKey`, which takes none.
 - Skipping the auto-merge after the final successful mutation (§ 3.1).
+- Calling `applyModelApiCode` before `startOmlEditSession`, which fails with `No OML
+  edit session is started`. Finishing without `endOmlEditSession`, which leaves the
+  module checked out for the next caller and blocks `closeModule` (§ 2.1).
+- Firing sidecar reads on one module in parallel outside an edit session (`getReferrers`
+  and `getDataExposure` are safe in parallel). All but one can fail
+  with `OML not found: …-in.oml`, which is not a problem with the call: run the failed
+  read again on its own (§ 2).
 - Sending flat arguments, or forgetting `sessionToken` — every tool except
-  `listApps` wants `{ "input": {…}, "sessionToken": … }` (§ 0). Requesting a
+  `listOpenModules` wants `{ "input": {…}, "sessionToken": … }` (§ 0). Requesting a
   new token on every reconnect instead of reusing the first one (§ 0).
+- Calling `listApps` on a build that advertises `listOpenModules` (it fails as an unknown
+  tool), or guessing between tabs after `MODULE_AMBIGUOUS` instead of passing the `tabId`
+  of the one the user means (§ 0.1).
+- Opening a module the user didn't name, opening one of several matches without asking,
+  or passing a module name as `openModule`'s `moduleKey`. Closing a module the user opened,
+  or closing a merged module without first telling the user Studio will ask them to save
+  (§ 0.1).
 - Using `Console.WriteLine`, `System.…`-qualified names or reflection, or
   passing a non-`OutSystems.Model` namespace in `imports` — rejected before
   compile; throw a `PROBE:` exception to see values (§ 1.1).
@@ -750,10 +1066,15 @@ Quick checklist (each already covered in detail above):
   (including an entity-action name like `GetOrder` once entity `Order` has an
   identifier) is silently suffixed (`GetOrder2`), and attribute names are cut
   to 28 characters. Read `.Name` back ([`reference/patterns-by-element.md`](reference/patterns-by-element.md) § "Silent renames").
+- Saying a property doesn't exist because the name the user gave isn't in the
+  read output — users use Service Studio's display labels, the tools return
+  internal names (e.g. a REST API's "API Consumer" is `Interoperability`).
+  See [`reference/model-api-tips.md`](reference/model-api-tips.md) § "Service Studio property labels vs. model property names".
 - Making a Reactive screen public with `screen.AnonymousAccess = true` — `omlMerge` drops it.
   Add `eSpace.AnonymousRole` to `screen.Roles` instead, and check access on the **live** module after
   the merge ([`reference/patterns-by-element.md`](reference/patterns-by-element.md) § "Screen access").
-- Calling `omlRefreshReferences` mid-chain — it drops the session pointer (§ 3.2).
+- Calling `omlRefreshReferences` inside an edit session. It ends a session with unmerged
+  edits, or leaves the working copy without the refreshed references (§ 3.2).
   Calling `omlPublish` without being asked to publish (§ 3.2).
 - Building O11 BPT processes with `CreateBusinessProcess` (the ODC Workflows
   API) instead of `eSpace.CreateProcess`, or wiring process nodes with
@@ -773,7 +1094,7 @@ Quick checklist (each already covered in detail above):
   saved-but-invalid even though the run looked clean. It's a structured array;
   don't substring-match it for `(Error)` (§ 3).
 - Retrying `omlMerge` after `merged:false` without asking what Service Studio's
-  dialog said, or setting `Theme.IconLibrary`, which makes older Service Studio
+  dialog said, or setting `Theme.IconLibrary`, which can make contract 1
   builds reject the merge (§ 3.1).
 - Using an ambiguous short name. `IStartNode`, `IEndNode`, `IScreenAction`,
   `IScreenAggregate` and `IDataAction` each exist in more than one imported
@@ -792,6 +1113,33 @@ Quick checklist (each already covered in detail above):
   row prefix") that collide with literals inside OutSystems expressions. The
   observed result was `FormatCurrency(x, "GetList.List.Current.", …)`. Use a token
   that can never appear in an expression, such as `@@ROW@@`.
+- Replaying `get*` read-back to edit an element. Read-back is creation code, so it
+  adds a silently renamed duplicate (`X2`, outside its folder). Look the element up
+  with `eSpace.ServerActions.Named("X")` (or the matching collection) and mutate it
+  in place (§ 2).
+- Deleting and recreating a translated widget, or rebuilding UI from `getScreen`, which
+  shows no translations. Its translations are dropped with no TrueChange warning. Edit
+  or move widgets in place. To recreate one, probe its `ITranslation`s first and
+  re-apply them with `CreateOrUpdateTranslation` (§ 8).
+- **CS1503 `cannot convert from 'IForm' to 'IContainer'`.** Reactive widget parents
+  share no common interface. `IForm`, `IContainer`, `IPlaceholderContentWidget`,
+  `IList` and the rest each declare their own `CreateWidget<T>`, and an `IForm` is
+  not an `IContainer`. To reuse an `IContainer` helper for form fields, create a
+  container inside the form first (`form.CreateWidget<ServiceStudio.Plugin.NRWidgets.IContainer>()`)
+  and pass that.
+- **CS1593 / CS7036 on your own `Action<A, B>` helper.** The lambda's parameter count,
+  and every call to it, must match the type arguments exactly, because `Action<…>` has
+  no optional parameters. For helpers, prefer a typed local function
+  (`void AddField(ServiceStudio.Plugin.NRWidgets.IContainer c, string label) { … }`).
+  Local functions pass the sandbox (verified 2026-10-17), give clearer errors, and
+  support optional parameters.
+- Setting `Description` on an `IUserException`. It has only `Name` plus the audit
+  fields (`CreatedBy`, `LastModifiedBy`, `LastModifiedDate`, `LastMergedBy`,
+  `LastMergedDate`), so this fails with CS1061 (verified 2026-10-17). Service Studio's
+  properties panel shows only a Name for user exceptions too, so a description can't be
+  stored anywhere. Tell the user that, and don't suggest typing it in Service Studio. If they
+  want the text documented, offer a comment on the flows that raise the exception. Not every
+  element has a `Description`; check [`docs/`](docs/) before setting one.
 - Building UI or logic for many screens in one lambda without a dry run. Run the
   lambda once with `throw new Exception("PROBE:" + summary)` as its last
   statement. This returns the TrueChange messages for the change without saving
