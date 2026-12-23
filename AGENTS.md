@@ -18,7 +18,7 @@ or test runner involved in that work — it is design-time OML mutation via the
 `applyModelApiCode` tool.
 
 > **Beta Feature.** The write tools (mutating `applyModelApiCode` lambdas, `startOmlEditSession`,
-> `endOmlEditSession`, `omlMerge`, `omlReset`, `omlRefreshReferences`, `omlPublish`) are a Beta Feature. The first time you use
+> `endOmlEditSession`, `omlMerge`, `omlReset`, `refreshReferences`, `addDependency`, `omlPublish`, `omlClone`) are a Beta Feature. The first time you use
 > one in a conversation, tell the user and share https://www.outsystems.com/legal/beta-features-agreement. Read tools are Generally Available.
 
 Full contract and reference material live in **`servicestudio-mcp-oml/`**. Consult
@@ -29,7 +29,7 @@ disagree.
 
 ## Contract check, session token and argument envelope
 
-- **Check the MCP contract first.** This skill is **written for MCP contract 3**. The first
+- **Check the MCP contract first.** This skill is **written for MCP contract 6**. The first
   line of the server's instructions says `Service Studio <version>, MCP contract <N>.` If N is
   higher, the second line says where to get the latest skill: tell the user, offer to install
   it, and install it only if they agree. If N is lower or the line is missing (contract 1),
@@ -47,9 +47,8 @@ disagree.
   on early contract 1 builds) is just `{ "sessionToken": "<token>" }`. There is no flat shape. Examples:
   `applyModelApiCode` → `input: { eSpaceName, code, imports }` (all three
   required); `omlMerge` → `input: { eSpaceName, mutatedOmlPath }`; `omlReset`,
-  `startOmlEditSession` and `endOmlEditSession` → `input: { eSpaceName }`. (`omlRefreshReferences`, `omlPublish` and `getRoleExceptions` take
-  `input: { eSpaceName }`; send the token to them too, even though their schemas
-  don't declare it.)
+  `startOmlEditSession` and `endOmlEditSession` → `input: { eSpaceName }`. (`refreshReferences`, `omlPublish` and `getRoleExceptions` take
+  `input: { eSpaceName }` too, and `refreshReferences` also takes an optional `producers` list.)
 - **Summarise a module with one probe**, not one getter per element:
   `servicestudio-mcp-oml/examples/ProbeModuleInventory.cs` returns the whole inventory in a
   few thousand characters. `getDataModel` on a large module can exceed 100k. The probe
@@ -75,6 +74,12 @@ disagree.
   tell the user before closing a merged module, because Studio will ask them to save.
   Early contract 1 builds (`listApps`) have none of these tools and address modules by `name`:
   ask the user to open the module. Later contract 1 builds: `servicestudio-mcp-oml/reference/contracts.md`.
+- **A copy of a module:** clone it with `omlClone` (`input: { eSpaceName }`) only when the
+  user asks for one, tell the user, and use the returned `module.tabId`, because every
+  clone is named `CloneOf<name>`. A protected module is refused: the developer clones it
+  in Service Studio, as on servers before contract 5, which have no `omlClone`. Close the
+  clone when done, telling the user first that Studio may offer Upload instead of Save,
+  and that Don't Save deletes a clone that was never saved or uploaded (SKILL.md § 0.1).
 
 ## Non-negotiable rules for `applyModelApiCode`
 
@@ -100,6 +105,9 @@ disagree.
   written `System.…`, and reflection (`GetProperties`, `GetMethod`, `Invoke`, …)
   are rejected before compile with a tool error. Unqualified BCL basics
   (`Exception`, `List<T>`, LINQ, `string.Join`, `GetType().Name`) are fine.
+  The sidecar then rejects C# outside a small subset (SKILL.md § 1.1): `for` / `while` / `do`
+  loops (use `foreach`), `try`/`catch`, local functions, lambdas stored in a variable, and static
+  calls such as `string.Format` (use interpolation).
 - **Probe by throwing, not printing:** build a string and end the lambda with
   `throw new Exception("PROBE:" + s);`. The text comes back in
   `exceptionMessage`; nothing is saved, the pointer does not move, and
@@ -134,7 +142,8 @@ disagree.
   Runtime errors surface in `exceptionMessage`, with `exceptionStackTrace` on
   current releases; code that does not compile never
   runs and comes back as an MCP tool error (`Script compilation failed` +
-  `compilationErrors:` lines), not as a result; success is a non-empty
+  `compilationErrors:` lines, or `Script validation failed` + `restrictionErrors:`
+  lines), not as a result; success is a non-empty
   `mutatedOmlPath`.
 - **Empty everything = runner process-crash.** If `exceptionMessage` is empty,
   `validationMessages` is `[]`, `mutatedOmlPath` is `""`, **and** there is no
@@ -149,9 +158,12 @@ disagree.
   Studio's Compare-and-Merge window, then `endOmlEditSession`. Skip the merge only for
   read-only tasks or when nothing saved.
 - **`merged: false` ("The merge failed. See the log for details.")**: the reason is only in a Service Studio dialog. Ask the user what it says, `endOmlEditSession` and `startOmlEditSession` again, re-apply without the cause, and merge the new path. Never set `Theme.IconLibrary`: contract 1 builds can reject the whole merge (`servicestudio-mcp-oml/reference/contracts.md`). Editing the theme stylesheet is fine, and the sidecar's `InvalidIconLibrary` error it causes is expected; merge anyway (SKILL.md § 3.1).
-- **Call `omlRefreshReferences` outside an edit session.** Inside one it ends a
+- **Call `refreshReferences` outside an edit session.** Inside one it ends a
   session with unmerged edits, or leaves the working copy without the refreshed
   references (SKILL.md § 3.2).
+- **Add a dependency with `searchDependencyElements`, then `addDependency`**, outside an edit
+  session: it refuses while one is open (merge and `endOmlEditSession` first). It needs the
+  write permission (`blocked` until granted) and changes the live module (SKILL.md § 3.3).
 - **Call `omlPublish` only when the user explicitly asks to publish.** It needs a
   write permission granted in the MCP Server dialog and returns status
   `blocked` while that is withheld.

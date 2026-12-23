@@ -28,11 +28,11 @@ Years of logic, entities, and integrations shouldn't sit frozen in the platform.
 | Capability | Status | What it covers |
 | --- | --- | --- |
 | **Read** | **Generally Available (GA)** | Every read tool — `getDataModel`, `getScreen`, `getServerAction`, `runQuery`, `getValidationMessages`, `listOpenModules`, `searchApps`, … |
-| **Write** | **Beta** | Mutating `applyModelApiCode` lambdas (new or changed entities, screens, actions, …), plus `omlMerge`, `omlReset`, `omlRefreshReferences` and `omlPublish`. |
+| **Write** | **Beta** | Mutating `applyModelApiCode` lambdas (new or changed entities, screens, actions, …), plus `omlMerge`, `omlReset`, `refreshReferences`, `addDependency`, `omlPublish` and `omlClone`. |
 
 The write capabilities above are Beta Features. OutSystems provides Beta Features to collect customer feedback on non-final capabilities. A Beta Feature can change significantly, including through breaking changes, or OutSystems can discontinue it. For the terms that apply, refer to the [OutSystems Beta Features Agreement](https://www.outsystems.com/legal/beta-features-agreement).
 
-Beta write capabilities are fully usable, but their behavior may still change between Service Studio releases. By default, every write is staged and reviewed through Service Studio's interactive Compare-and-Merge window before anything is accepted into your module.
+Beta write capabilities are fully usable, but their behavior may still change between Service Studio releases. By default, every change to your module is staged and reviewed through Service Studio's interactive Compare-and-Merge window before anything is accepted into it. `omlClone` leaves your module as it is: it opens the copy as a new module that isn't saved or published.
 
 ## What you can do
 
@@ -159,6 +159,9 @@ Service Studio's MCP server has a **contract number**, which goes up whenever th
 | 1 | 11.55.91 |
 | 2 | 11.55.99 |
 | 3 | The next Service Studio release (version added once it ships) |
+| 4 | A later Service Studio release (version added once it ships) |
+| 5 | 11.55.102 |
+| 6 | A later Service Studio release (version added once it ships) |
 
 Your Service Studio's MCP server names its contract when your agent connects. One that names none speaks contract 1.
 

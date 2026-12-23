@@ -6,7 +6,7 @@ This workspace authors OutSystems 11 apps by mutating the **currently open
 work is design-time OML mutation via the `applyModelApiCode` tool.
 
 > **Beta Feature.** The write tools (mutating `applyModelApiCode` lambdas, `startOmlEditSession`,
-> `endOmlEditSession`, `omlMerge`, `omlReset`, `omlRefreshReferences`, `omlPublish`) are a Beta Feature. The first time you use
+> `endOmlEditSession`, `omlMerge`, `omlReset`, `refreshReferences`, `addDependency`, `omlPublish`, `omlClone`) are a Beta Feature. The first time you use
 > one in a conversation, tell the user and share https://www.outsystems.com/legal/beta-features-agreement. Read tools are Generally Available.
 
 Full contract and reference material live in **`servicestudio-mcp-oml/`**. Consult
@@ -16,7 +16,7 @@ condensed restatement; `SKILL.md` wins if they ever disagree.
 
 ## Contract check, session token and argument envelope
 
-- **Check the MCP contract first.** This skill is **written for MCP contract 3**. The first
+- **Check the MCP contract first.** This skill is **written for MCP contract 6**. The first
   line of the server's instructions says `Service Studio <version>, MCP contract <N>.` If N is
   higher, the second line says where to get the latest skill: tell the user, offer to install
   it, and install it only if they agree. If N is lower or the line is missing (contract 1),
@@ -40,6 +40,12 @@ condensed restatement; `SKILL.md` wins if they ever disagree.
   `closeModule`, never a module the user opened; before closing a merged module, tell
   the user Studio will ask them to save. Early contract 1 builds (`listApps`) have none of these
   tools: ask the user to open the module (SKILL.md § 0.1, `servicestudio-mcp-oml/reference/contracts.md`).
+- **Clone with `omlClone` (`input: { eSpaceName }`) only when the user asks for a copy.**
+  Tell the user, and use the returned `module.tabId`: every clone is named `CloneOf<name>`.
+  A protected module is refused, and servers before contract 5 have no `omlClone`: the
+  developer clones it in Service Studio. Before closing a clone, tell the user Studio may
+  offer Upload instead of Save, and that Don't Save deletes a clone that was never saved
+  or uploaded (SKILL.md § 0.1).
 - **Summarise a module with one probe**
   (`servicestudio-mcp-oml/examples/ProbeModuleInventory.cs`), not one getter per element.
   The probe throws before saving, so use it even when asked not to change anything. It still
@@ -72,7 +78,9 @@ condensed restatement; `SKILL.md` wins if they ever disagree.
 - **Sandbox:** `code` may only reference the Model API — `Console`, anything
   written `System.…`, and reflection (`GetProperties`, `GetMethod`, `Invoke`, …)
   are rejected before compile. `Exception`, `List<T>`, LINQ, `string.Join`,
-  `GetType().Name` are fine.
+  `GetType().Name` are fine. The sidecar then rejects C# outside a small subset (SKILL.md § 1.1): `for` / `while` / `do`
+  loops (use `foreach`), `try`/`catch`, local functions, lambdas stored in a variable, and static
+  calls such as `string.Format` (use interpolation).
 - **Probe by throwing:** end the lambda with
   `throw new Exception("PROBE:" + s);` — the text returns in `exceptionMessage`,
   nothing is saved, and `validationMessages` are still returned.
@@ -102,8 +110,8 @@ condensed restatement; `SKILL.md` wins if they ever disagree.
   case-insensitively) to catch *saved-but-invalid*. Runtime errors surface in
   `exceptionMessage`, with `exceptionStackTrace` on current releases; code that
   does not compile never runs and comes back as
-  an MCP tool error (`Script compilation failed` + `compilationErrors:`), not as
-  a result; success is a non-empty `mutatedOmlPath`.
+  an MCP tool error (`Script compilation failed` + `compilationErrors:`, or
+  `Script validation failed` + `restrictionErrors:`), not as a result; success is a non-empty `mutatedOmlPath`.
 - **Empty everything = runner process-crash.** If `exceptionMessage` is empty,
   `validationMessages` is `[]`, `mutatedOmlPath` is `""`, **and** there is no
   `exceptionStackTrace`, an unsupported API member killed the sidecar. (A trace
@@ -117,11 +125,14 @@ condensed restatement; `SKILL.md` wins if they ever disagree.
   Studio's Compare-and-Merge window, then `endOmlEditSession`. Skip the merge only for
   read-only tasks or when nothing saved.
 - **`merged: false` ("The merge failed. See the log for details.")**: the reason is only in a Service Studio dialog. Ask the user what it says, `endOmlEditSession` and `startOmlEditSession` again, re-apply without the cause, and merge the new path. Never set `Theme.IconLibrary`: contract 1 builds can reject the whole merge (`servicestudio-mcp-oml/reference/contracts.md`). Editing the theme stylesheet is fine, and the sidecar's `InvalidIconLibrary` error it causes is expected; merge anyway (SKILL.md § 3.1).
-- **Call `omlRefreshReferences` outside an edit session** — inside one it ends a
+- **Call `refreshReferences` outside an edit session** — inside one it ends a
   session with unmerged edits, or leaves the working copy without the refreshed
   references (SKILL.md § 3.2). **`omlPublish` only when
   the user explicitly asks to publish** (returns `blocked` until the user grants
   the write permission).
+- **Add a dependency with `searchDependencyElements`, then `addDependency`**, outside an edit
+  session: it refuses while one is open (merge and `endOmlEditSession` first). It needs the
+  write permission (`blocked` until granted) and changes the live module (SKILL.md § 3.3).
 - **The *same* `An error occurred invoking '<toolName>'` on every tool means the
   harness, not your lambda.** If the failure is identical across tools and
   arguments and your client is adding argument fields you never sent
