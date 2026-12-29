@@ -490,10 +490,13 @@ merged (`omlMerge`), published (`omlPublish`) and called with `curl`.
    so create the base `IRestService` first (or `CreateIntegration` it in the
    same lambda). The header and detail entities must be `Public` and have
    their identifier set before their `CreateAction` / `UpdateAction` exist.
-8. **Smoke-test recipe.** The Service Studio MCP does not expose the
-   environment's host name. On macOS it is in
-   `~/Library/Application Support/OutSystems/ServiceStudio 11 XPlatform/Settings.xml`
-   (`<HostName>`). The URL shape is `https://<host>/<module>/rest/<Api>/<URLPath>`.
+8. **Smoke-test recipe.** The API is only reachable once the module is published.
+   Call `omlPublish` **only when the user asks to publish**; otherwise report the
+   change as not tested on the wire. `searchApps` returns the host name as
+   `environment`; if it answers `ENVIRONMENT_REQUIRED` or isn't available, follow
+   "Finding the host to test against" in the `servicestudio-mcp-oml` skill
+   (`reference/reactive-ui-creation.md` § 7).
+   The URL shape is `https://<host>/<module>/rest/<Api>/<URLPath>`.
    Order: read-only GETs first, then write cases that clean up after themselves
    (create → read back → delete), and failure-path writes (empty lines, unknown
    product, in-use delete) that should persist nothing — compare the list

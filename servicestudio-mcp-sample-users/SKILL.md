@@ -81,7 +81,10 @@ an existing holder and is picked again on every visit.
    warnings: "Security Warning" (an anonymous screen calls a server action) and "Unexpected Login"
    (System `Login` instead of the Users module's actions). Both are inherent to the pattern.
 4. **Merge, end the session, publish** only if the user asked for it (`servicestudio-mcp-oml` § 3.1–3.2).
-5. **Test in the browser** (built-in browser pane): open `https://<env>/<Module>/Login`, check one
+5. **Test in the browser**, if the module was published and your agent has a browser tool; otherwise
+   report the login as not verified live. `searchApps` returns the host name as `environment` (if it
+   doesn't, see "Finding the host to test against" in `servicestudio-mcp-oml`,
+   `reference/reactive-ui-creation.md` § 7). Open `https://<host>/<Module>/Login`, check one
    button per role with three different names, click one, then confirm the user has the role
    (role-gated screen opens; another role's screen redirects to `InvalidPermissions`). Reload the
    Login page: users who now hold their role stay on their button.
