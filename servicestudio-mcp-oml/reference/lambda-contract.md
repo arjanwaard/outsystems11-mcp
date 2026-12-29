@@ -221,7 +221,6 @@ Failed attempts keep reads pointed at the last good state.
 | Tool error mentions `CS1061: 'IESpace' does not contain 'Foo'` | Wrong Model API method / property name | Call `getDataModel` to learn the actual surface; correct the snippet |
 | Tool error mentions `CS0201` / other syntax error, `'code' is not valid C#`, or `must be a full lambda` | `code` wasn't a clean `eSpace => { ... }` ending in `}` | Re-check the wrapper, the trailing `}`, and statement validity |
 | `exceptionMessage` populated at runtime (e.g. `Named("Foo")` on a missing entity, a wrong cast), or empty with an `exceptionStackTrace` | The lambda compiled but threw | Add a null guard or fix the cast. For a System / referenced entity, `eSpace.Entities` is local-only — resolve via `eSpace.References.Named("(System)")` and cast to the `*Signature` interface (see [`patterns-by-element.md`](patterns-by-element.md) § "FK to a System / referenced entity") |
-| `Unable to find object with Name equal to X in collection` for an entity that lives in a reference module (e.g. a shared module) | `eSpace.Entities` only lists local entities | Resolve through the reference: `eSpace.References.Named("SharedModule").Entities.OfType<OutSystems.Model.Data.IServerEntitySignature>().Named("Item")`, and `IStaticEntitySignature` for a static entity. Confirmed on a live module (2026-10). |
 | Clean response, but a follow-up `get*` doesn't reflect the mutation | The silent no-op — the lambda compiled and ran but never touched `eSpace` | Rewrite so the body actually mutates `eSpace` |
 | Tool error `'code' must only reference the OutSystems Model API … (found 'X')` or `Import 'X' is not allowed` | The sandbox rejected the snippet before compiling | Remove `X`: use the typed Model API, the throw-probe instead of `Console`, and fully qualified `ServiceStudio.Plugin.*` types instead of importing them (§ "Sandbox") |
 | Tool error with `restrictionErrors: (line,col) error: …` lines | The sidecar's C# subset rejected the snippet before compiling | Rewrite each flagged construct as its row in § "The sidecar's check" says |
@@ -329,9 +328,17 @@ eSpace => {
 The response has `exceptionMessage: "PROBE:screens=…"` (verbatim), `mutatedOmlPath: ""`,
 the pointer does not move, and **`validationMessages` still lists TrueChange
 messages for the in-memory model** — so you can build an edit, throw at the
-end, and read what TrueChange *would* say before committing it. Full template: [`../examples/ProbeModelWithException.cs`](../examples/ProbeModelWithException.cs).
+end, and read what TrueChange *would* say before committing it. Full
+template: [`../examples/ProbeModelWithException.cs`](../examples/ProbeModelWithException.cs).
 
-Probes are also the fastest way to find elements. Searching a reference module's flows for a block needs `IMobileBlockSignature`, not `IMobileBlock`: the local type matches nothing in `OutSystemsUI`, so a probe returns an empty list. Cast before reading `Name` (`IMobileFlowNodeSignature` has no `Name`). For example, `foreach (var n in flow.Nodes.OfType<OutSystems.Model.UI.Mobile.IMobileBlockSignature>())` finds `Navigation/Submenu`.
+**Probing a referenced module for a block:** filter its flows' nodes with `IMobileBlockSignature`, not
+`IMobileBlock`. The local type matches nothing in a referenced module such as `OutSystemsUI`, so the
+probe returns an empty list instead of an error. Filter before you read `Name`:
+`IMobileFlowNodeSignature` has none.
+
+```csharp
+foreach (var b in flow.Nodes.OfType<OutSystems.Model.UI.Mobile.IMobileBlockSignature>()) s += b.Name + ",";
+```
 
 ### Typed replacements for old reflection recipes (all verified live 2026-09-30)
 

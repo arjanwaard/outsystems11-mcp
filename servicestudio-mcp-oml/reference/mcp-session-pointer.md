@@ -202,8 +202,6 @@ task is: take the `mutatedOmlPath` from the **last** successful apply and call
 call), the task was read-only, or the user asked you to discard the changes
 (`endOmlEditSession`). Then end the session with `endOmlEditSession`.
 
-Chained `applyModelApiCode` calls stack on one working copy: the latest `mutatedOmlPath` already contains every earlier apply in the chain, so pass that one path to `omlMerge`, not each intermediate path.
-
 ### `omlMerge` keeps the edit session open
 
 A merge doesn't end the session or reset its working copy. After `merged: true` the
