@@ -560,14 +560,13 @@ Each `validationMessages` entry is an object, not a line of text:
 > `exceptionMessage` (or, if the sidecar returns a JSON-RPC error envelope, as
 > an MCP tool error such as `OML_TOOL_VERB_FAILURE` / `OML_TOOL_PROTOCOL_ERROR`).
 > **There is no `compilationErrors` field.** Code that does not compile never
-> ran, so it comes back as an **MCP tool error** rather than as a result (the
-> `OML_TOOL_CODE_REJECTED` code is not shown on the current build — the error is
-> `An error occurred invoking 'applyModelApiCode': [-32602] Script compilation failed`).
-> The compiler diagnostics are in that message, one per line, each prefixed `compilationErrors:` (or
+> ran, so it comes back as an **MCP tool error** (`OML_TOOL_CODE_REJECTED`)
+> rather than as a result — the compiler diagnostics are in that error's
+> message, one per line, each prefixed `compilationErrors:` (or
 > `restrictionErrors:` in the restricted sandbox):
 >
 > ```
-> An error occurred invoking 'applyModelApiCode': [-32602] Script compilation failed
+> [-32602] Script compilation failed
 > compilationErrors: (2,20): error CS1061: 'IESpace' does not contain a definition for 'NoSuchModelApiMember'
 > ```
 >
